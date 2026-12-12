@@ -35,17 +35,38 @@ func TestAnalyzeMessageSpamFilterPrecedesMassMention(t *testing.T) {
 	}
 }
 
+func TestRepeatedPostsExpireAtFiveSeconds(t *testing.T) {
+	start := time.Unix(0, 0)
+	for _, tc := range []struct {
+		age      time.Duration
+		wantSpam bool
+	}{{4999 * time.Millisecond, true}, {5 * time.Second, false}} {
+		t.Run(tc.age.String(), func(t *testing.T) {
+			m := &Manager{messageHistory: make(map[string][]messageEntry)}
+			for range 2 {
+				if m.isSpamming("a", "u", "hola", start) {
+					t.Fatal("fewer than three identical posts triggered spam")
+				}
+			}
+			if got := m.isSpamming("a", "u", "hola", start.Add(tc.age)); got != tc.wantSpam {
+				t.Fatalf("third identical post at %s: spam=%t, want %t", tc.age, got, tc.wantSpam)
+			}
+		})
+	}
+}
+
 func TestFrequencyIsPerGuildAndEmptyTextIsNotARepeat(t *testing.T) {
+	now := time.Unix(0, 0)
 	m := &Manager{messageHistory: make(map[string][]messageEntry)}
 	for n := 0; n < 4; n++ {
-		if m.isSpamming("a", "u", "") {
+		if m.isSpamming("a", "u", "", now) {
 			t.Fatal("attachments counted as repeated text")
 		}
 	}
-	if m.isSpamming("b", "u", "") {
+	if m.isSpamming("b", "u", "", now) {
 		t.Fatal("activity leaked across guilds")
 	}
-	if !m.isSpamming("a", "u", "") {
+	if !m.isSpamming("a", "u", "", now) {
 		t.Fatal("five posts still trigger rate limit")
 	}
 }

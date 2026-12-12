@@ -74,7 +74,8 @@ func (m *Manager) analyze(s BotSession, msg *discordgo.Message, edit bool) {
 		}
 		key += fmt.Sprintf(":%x", h.Sum(nil))
 	}
-	if !m.acceptEvent(key, time.Now()) {
+	now := time.Now()
+	if !m.acceptEvent(key, now) {
 		return
 	}
 	// Check content before frequency and attachments. An edit is not another post.
@@ -89,11 +90,10 @@ func (m *Manager) analyze(s BotSession, msg *discordgo.Message, edit bool) {
 		}
 		return
 	}
-	if m.isSpamming(msg.GuildID, msg.Author.ID, msg.Content) {
+	if m.isSpamming(msg.GuildID, msg.Author.ID, msg.Content, now) {
 		m.TakeAction(s, msg, "Spam", "Enviando mensajes demasiado rápido.", 5*time.Minute, nil)
 		return
 	}
-	now := time.Now()
 	actor := msg.GuildID + ":" + msg.Author.ID
 	m.mu.Lock()
 	last := m.LastActivity[actor]

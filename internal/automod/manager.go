@@ -180,12 +180,11 @@ func isImageAttachment(att *discordgo.MessageAttachment) bool {
 	return false
 }
 
-func (m *Manager) isSpamming(guildID, userID string, content string) bool {
+func (m *Manager) isSpamming(guildID, userID, content string, now time.Time) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	key := guildID + ":" + userID
-	now := time.Now()
 	history := m.messageHistory[key]
 
 	var newHistory []messageEntry
