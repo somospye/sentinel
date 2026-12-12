@@ -109,15 +109,7 @@ func main() {
 	})
 
 	dg.AddHandler(func(s *discordgo.Session, r *discordgo.GuildRoleCreate) {
-		if r == nil || r.GuildRole == nil || r.Role == nil {
-			return
-		}
-		manager.LogEventWithTargetAudit(s, r.GuildID, discordgo.AuditLogActionRoleCreate, r.Role.ID, &discordgo.MessageEmbed{
-			Title:       "🆕 Rol Creado",
-			Description: fmt.Sprintf("Nombre: %s\nID: %s", r.Role.Name, r.Role.ID),
-			Color:       0x2ecc71,
-			Timestamp:   time.Now().Format(time.RFC3339),
-		})
+		logRoleCreate(s, r, manager)
 	})
 
 	dg.AddHandler(func(s *discordgo.Session, r *discordgo.GuildRoleDelete) {
@@ -329,6 +321,18 @@ func main() {
 	dg.Close()
 	manager.CloseImages()
 	ort.DestroyEnvironment()
+}
+
+func logRoleCreate(s *discordgo.Session, r *discordgo.GuildRoleCreate, manager *automod.Manager) {
+	if r == nil || r.GuildRole == nil || r.Role == nil {
+		return
+	}
+	manager.LogEventWithTargetAudit(s, r.GuildID, discordgo.AuditLogActionRoleCreate, r.Role.ID, &discordgo.MessageEmbed{
+		Title:       "🆕 Rol Creado",
+		Description: fmt.Sprintf("Nombre: %s\nID: %s", r.Role.Name, r.Role.ID),
+		Color:       0x2ecc71,
+		Timestamp:   time.Now().Format(time.RFC3339),
+	})
 }
 
 func diffPermissions(oldPerm, newPerm int64) (added, removed []string) {

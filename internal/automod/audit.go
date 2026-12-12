@@ -53,10 +53,10 @@ func (m *Manager) LogEventWithAudit(s *discordgo.Session, guildID string, action
 
 func (m *Manager) LogEventWithTargetAudit(s *discordgo.Session, guildID string, action discordgo.AuditLogAction, target string, embed *discordgo.MessageEmbed) {
 	entry := m.FindAuditEntry(s, guildID, action, target, time.Now())
-	executor := "No confirmado"
+	attribution := "Responsable no confirmado"
 	if entry != nil {
-		executor = fmt.Sprintf("<@%s>", entry.UserID)
+		attribution = fmt.Sprintf("Responsable: <@%s>", entry.UserID)
 	}
-	embed.Description = fmt.Sprintf("Responsable: %s\n%s", executor, embed.Description)
+	embed.Description = attribution + "\n" + embed.Description
 	m.LogEvent(s, guildID, embed)
 }
