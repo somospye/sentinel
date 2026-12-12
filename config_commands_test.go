@@ -1,12 +1,99 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/bwmarrin/discordgo"
 	"sentinel/internal/automod"
 )
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestHandleConfigRejectsEntireSetWhenSecondChannelIsInvalid(t *testing.T) {
+	const guild = "100"
+	path := filepath.Join(t.TempDir(), "config.json")
+	m := automod.NewManager(path)
+	t.Cleanup(m.CloseImages)
+	before := automod.Config{LogChannelID: "10", EventsChannelID: "11", ReviewImages: true}
+	if err := m.UpdateConfig(guild, func(c *automod.Config) { *c = before }); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := discordgo.New("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.State.User = &discordgo.User{ID: "9"}
+	if err := s.State.GuildAdd(&discordgo.Guild{ID: guild,
+		Channels: []*discordgo.Channel{{ID: "20", GuildID: guild}},
+		Members:  []*discordgo.Member{{User: s.State.User}},
+		Roles:    []*discordgo.Role{{ID: guild, Permissions: discordgo.PermissionViewChannel | discordgo.PermissionSendMessages | discordgo.PermissionEmbedLinks}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls []string
+	s.Client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		call := r.Method + " " + strings.TrimPrefix(r.URL.Path, "/api/v"+discordgo.APIVersion)
+		calls = append(calls, call)
+		w := httptest.NewRecorder()
+		switch call {
+		case "POST /interactions/1/token/callback":
+			var ack discordgo.InteractionResponse
+			if err := json.NewDecoder(r.Body).Decode(&ack); err != nil {
+				t.Fatal(err)
+			}
+			if ack.Type != discordgo.InteractionResponseDeferredChannelMessageWithSource || ack.Data == nil || ack.Data.Flags&discordgo.MessageFlagsEphemeral == 0 {
+				t.Fatal("expected a private deferred acknowledgement")
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case "GET /channels/20":
+			w.WriteString(`{"id":"20","guild_id":"100","type":0}`)
+		case "GET /channels/21":
+			w.WriteString(`{"id":"21","guild_id":"200","type":0}`) // text channel, but in another guild
+		case "PATCH /webhooks/2/token/messages/@original":
+			var reply discordgo.WebhookEdit
+			if err := json.NewDecoder(r.Body).Decode(&reply); err != nil {
+				t.Fatal(err)
+			}
+			if reply.Content == nil || *reply.Content != "elige un canal de texto de este servidor" {
+				t.Fatalf("expected invalid-channel error, got %+v", reply)
+			}
+			w.WriteString(`{}`)
+		default:
+			t.Fatalf("unexpected Discord request: %s", call)
+		}
+		return w.Result(), nil
+	})
+	i := &discordgo.Interaction{ID: "1", AppID: "2", Token: "token", GuildID: guild, Type: discordgo.InteractionApplicationCommand,
+		Member: &discordgo.Member{User: &discordgo.User{ID: "3"}, Permissions: discordgo.PermissionManageGuild},
+		Data: discordgo.ApplicationCommandInteractionData{Name: "set", Options: []*discordgo.ApplicationCommandInteractionDataOption{
+			{Name: "logs-sanctions", Type: discordgo.ApplicationCommandOptionChannel, Value: "20"},
+			{Name: "logs-events", Type: discordgo.ApplicationCommandOptionChannel, Value: "21"},
+		}},
+	}
+	handleConfig(s, &discordgo.InteractionCreate{Interaction: i}, m, "")
+	want := []string{"POST /interactions/1/token/callback", "GET /channels/20", "GET /channels/21", "PATCH /webhooks/2/token/messages/@original"}
+	if !slices.Equal(calls, want) {
+		t.Fatalf("Discord requests: %v; want %v", calls, want)
+	}
+	if got := m.ConfigFor(guild); got != before {
+		t.Fatalf("partial update in memory: %+v; want %+v", got, before)
+	}
+	reopened := automod.NewManager(path)
+	t.Cleanup(reopened.CloseImages)
+	if got := reopened.ConfigFor(guild); got != before {
+		t.Fatalf("partial update on disk: %+v; want %+v", got, before)
+	}
+}
 
 func TestConfigPanelExplainsNextStepAndUnavailableDetector(t *testing.T) {
 	cfg := automod.Config{NSFWDetection: true, ReviewImages: true}
