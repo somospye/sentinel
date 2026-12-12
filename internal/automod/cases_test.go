@@ -17,7 +17,7 @@ func TestReopenLegacyCaseWithoutPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, err := NewCaseStore(dir).Get("2", "1")
-	if err != nil || c.Result != "Purga incompleta" || c.Purge != nil {
+	if err != nil || c.Result != "Purga incompleta" || c.Purge != nil || c.MessageActions != (MessageActions{}) {
 		t.Fatalf("legacy case: %+v, error: %v", c, err)
 	}
 }

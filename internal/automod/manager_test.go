@@ -33,17 +33,25 @@ func (s *rejectedTimeoutSession) ChannelMessageSendComplex(channelID string, dat
 }
 
 func TestTakeActionReportsRejectedTimeout(t *testing.T) {
-	m := &Manager{GuildConfig: map[string]*Config{"guild": {LogChannelID: "mod-log"}}}
-	msg := &discordgo.Message{ID: "message", ChannelID: "chat", GuildID: "guild", Author: &discordgo.User{ID: "user"}}
+	dir := t.TempDir()
+	m := &Manager{cases: NewCaseStore(dir), GuildConfig: map[string]*Config{"2": {LogChannelID: "mod-log"}}}
+	msg := &discordgo.Message{ID: "1", ChannelID: "3", GuildID: "2", Author: &discordgo.User{ID: "4"}}
 	s := &rejectedTimeoutSession{}
 
-	m.TakeAction(s, msg, "Spam", "", time.Minute, nil)
+	result := m.TakeAction(s, msg, "Spam", "", time.Minute, nil)
 
 	if s.deletedID != msg.ID || s.timeoutUserID != msg.Author.ID {
 		t.Fatalf("mensaje borrado: %q; usuario para aislamiento: %q", s.deletedID, s.timeoutUserID)
 	}
 	if s.logChannel != "mod-log" || s.notice == nil || len(s.notice.Embeds) != 1 {
 		t.Fatal("se esperaba un aviso en el canal de moderación")
+	}
+	c, err := NewCaseStore(dir).Get(msg.GuildID, msg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Deletion != Applied || c.Timeout != Rejected || c.TimeoutUntil != nil || c.MessageActions != result.MessageActions || c.Result != result.Summary {
+		t.Fatalf("reopened case: deletion=%q timeout=%q until=%v", c.Deletion, c.Timeout, c.TimeoutUntil)
 	}
 	const want = "Mensaje eliminado · Aislamiento no aplicado"
 	if got := s.notice.Embeds[0].Description; !strings.Contains(got, want) {

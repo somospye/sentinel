@@ -10,7 +10,23 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
+type OperationStatus string
+
+const (
+	Applied     OperationStatus = "applied"
+	Rejected    OperationStatus = "rejected"
+	Unconfirmed OperationStatus = "unconfirmed"
+	Skipped     OperationStatus = "skipped"
+)
+
+type MessageActions struct {
+	Deletion     OperationStatus `json:"deletion,omitempty"`
+	Timeout      OperationStatus `json:"timeout,omitempty"`
+	TimeoutUntil *time.Time      `json:"timeout_until,omitempty"`
+}
+
 type ActionResult struct {
+	MessageActions
 	Summary string
 	Purge   *PurgeResult
 }
@@ -45,32 +61,53 @@ func (m *Manager) actionNotice(s BotSession, msg *discordgo.Message, reason stri
 }
 
 // Discord may have received the request even if its response never arrived.
-func actionFailure(err error, rejected, uncertain string) string {
+func operationStatus(err error) OperationStatus {
+	if err == nil {
+		return Applied
+	}
 	var rest *discordgo.RESTError
 	var network net.Error
 	if errors.As(err, &network) || (errors.As(err, &rest) && rest.Response != nil && rest.Response.StatusCode >= 500) {
-		return uncertain
+		return Unconfirmed
 	}
-	return rejected
+	return Rejected
 }
 
-func (m *Manager) TakeAction(s BotSession, msg *discordgo.Message, reason, detail string, muteDuration time.Duration, cropData []byte) string {
+func (a MessageActions) summary() string {
+	text := "Mensaje eliminado"
+	switch a.Deletion {
+	case Rejected:
+		text = "Mensaje no eliminado"
+	case Unconfirmed:
+		text = "Borrado no confirmado"
+	}
+	switch a.Timeout {
+	case Applied:
+		return text + fmt.Sprintf(" · Aislamiento aplicado hasta <t:%d:f>", a.TimeoutUntil.Unix())
+	case Rejected:
+		return text + " · Aislamiento no aplicado. Revisa mis permisos y la jerarquía de roles."
+	case Unconfirmed:
+		return text + " · Aislamiento no confirmado. Comprueba el miembro en Discord antes de repetir la acción."
+	}
+	return text
+}
+
+func (m *Manager) TakeAction(s BotSession, msg *discordgo.Message, reason, detail string, muteDuration time.Duration, cropData []byte) ActionResult {
 	if !m.startAction(msg, reason) {
-		return "Acción no iniciada"
+		return ActionResult{Summary: "Acción no iniciada"}
 	}
-	result := "Mensaje eliminado"
-	if err := s.ChannelMessageDelete(msg.ChannelID, msg.ID); err != nil {
-		result = actionFailure(err, "Mensaje no eliminado", "Borrado no confirmado")
-	}
+	var result ActionResult
+	result.Deletion = operationStatus(s.ChannelMessageDelete(msg.ChannelID, msg.ID))
+	result.Timeout = Skipped
 	if muteDuration > 0 {
-		until := time.Now().Add(muteDuration)
-		if err := s.GuildMemberTimeout(msg.GuildID, msg.Author.ID, &until); err != nil {
-			result += " · " + actionFailure(err, "Aislamiento no aplicado. Revisa mis permisos y la jerarquía de roles.", "Aislamiento no confirmado. Comprueba el miembro en Discord antes de repetir la acción.")
-		} else {
-			result += fmt.Sprintf(" · Aislamiento aplicado hasta <t:%d:f>", until.Unix())
+		until := time.Now().UTC().Add(muteDuration)
+		result.Timeout = operationStatus(s.GuildMemberTimeout(msg.GuildID, msg.Author.ID, &until))
+		if result.Timeout == Applied {
+			result.TimeoutUntil = &until
 		}
 	}
-	m.actionNotice(s, msg, reason, ActionResult{Summary: result})
+	result.Summary = result.MessageActions.summary()
+	m.actionNotice(s, msg, reason, result)
 	return result
 }
 
@@ -78,14 +115,16 @@ func (m *Manager) KickAndPurge(s BotSession, msg *discordgo.Message, reason, det
 	if !m.startAction(msg, reason) {
 		return ActionResult{Summary: "Acción no iniciada"}
 	}
-	parts := []string{"Mensaje eliminado"}
-	if err := s.ChannelMessageDelete(msg.ChannelID, msg.ID); err != nil {
-		parts[0] = actionFailure(err, "Mensaje no eliminado", "Borrado no confirmado")
-	}
 	var result ActionResult
-	if err := s.GuildMemberDelete(msg.GuildID, msg.Author.ID); err != nil {
-		parts = append(parts, actionFailure(err, "Expulsión no aplicada", "Expulsión no confirmada"), "Purga no intentada")
-	} else {
+	result.Deletion = operationStatus(s.ChannelMessageDelete(msg.ChannelID, msg.ID))
+	result.Timeout = Skipped
+	parts := []string{result.MessageActions.summary()}
+	switch operationStatus(s.GuildMemberDelete(msg.GuildID, msg.Author.ID)) {
+	case Rejected:
+		parts = append(parts, "Expulsión no aplicada", "Purga no intentada")
+	case Unconfirmed:
+		parts = append(parts, "Expulsión no confirmada", "Purga no intentada")
+	case Applied:
 		purge := purgeRecentMessages(s, msg.GuildID, msg.Author.ID)
 		result.Purge = &purge
 		parts = append(parts, "Expulsión aplicada", purge.Summary())

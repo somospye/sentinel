@@ -15,6 +15,7 @@ type actionSession struct {
 	BotSession
 	deleteErr, kickErr, timeoutErr, sendErr, channelsErr, messagesErr error
 	deletes, kicks, timeouts, sends                                   int
+	timeoutUntil                                                      time.Time
 	noticeChannel                                                     string
 	notice                                                            *discordgo.MessageSend
 }
@@ -27,8 +28,9 @@ func (s *actionSession) GuildMemberDelete(_, _ string, _ ...discordgo.RequestOpt
 	s.kicks++
 	return s.kickErr
 }
-func (s *actionSession) GuildMemberTimeout(_, _ string, _ *time.Time, _ ...discordgo.RequestOption) error {
+func (s *actionSession) GuildMemberTimeout(_, _ string, until *time.Time, _ ...discordgo.RequestOption) error {
 	s.timeouts++
+	s.timeoutUntil = *until
 	return s.timeoutErr
 }
 func (s *actionSession) GuildChannels(_ string, _ ...discordgo.RequestOption) ([]*discordgo.Channel, error) {
@@ -45,12 +47,17 @@ func (s *actionSession) ChannelMessageSendComplex(channel string, data *discordg
 }
 
 func TestActionPartialAndNotificationFailure(t *testing.T) {
-	m := &Manager{GuildConfig: map[string]*Config{"g": {LogChannelID: "log"}}}
-	msg := &discordgo.Message{ID: "m", GuildID: "g", ChannelID: "c", Author: &discordgo.User{ID: "u"}}
+	dir := t.TempDir()
+	m := &Manager{cases: NewCaseStore(dir), GuildConfig: map[string]*Config{"2": {LogChannelID: "log"}}}
+	msg := &discordgo.Message{ID: "1", GuildID: "2", ChannelID: "3", Author: &discordgo.User{ID: "4"}}
 	s := &actionSession{deleteErr: errors.New("delete"), sendErr: errors.New("send")}
 	got := m.TakeAction(s, msg, "Spam", "sensitive detail", time.Minute, []byte("sensitive image"))
-	if !strings.Contains(got, "Mensaje no eliminado") || !strings.Contains(got, "Aislamiento aplicado") {
+	if got.Deletion != Rejected || got.Timeout != Applied || got.TimeoutUntil == nil || !strings.Contains(got.Summary, fmt.Sprintf("Mensaje no eliminado · Aislamiento aplicado hasta <t:%d:f>", got.TimeoutUntil.Unix())) {
 		t.Fatal(got)
+	}
+	c, err := NewCaseStore(dir).Get(msg.GuildID, msg.ID)
+	if err != nil || c.Deletion != Rejected || c.Timeout != Applied || c.TimeoutUntil == nil || !c.TimeoutUntil.Equal(s.timeoutUntil) {
+		t.Fatalf("reopened case: %+v, error: %v, want expiration %v", c, err, s.timeoutUntil)
 	}
 	if s.deletes != 1 || s.timeouts != 1 || s.sends != 1 {
 		t.Fatalf("retries: %+v", s)

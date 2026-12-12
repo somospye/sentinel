@@ -16,6 +16,7 @@ import (
 
 // Case contains metadata only; message content, detail and evidence are never stored.
 type Case struct {
+	MessageActions
 	ChannelID string       `json:"channel_id,omitempty"`
 	ID        string       `json:"id"`
 	GuildID   string       `json:"guild_id"`
@@ -145,6 +146,7 @@ func (cs *CaseStore) transition(guild, id, from, to, reviewer string, result Act
 		c.Status = to
 		c.Reviewer = reviewer
 		c.Result, c.Purge = result.Summary, result.Purge
+		c.MessageActions = result.MessageActions
 		c.UpdatedAt = time.Now().UTC()
 		all[id] = c
 		return true, nil
