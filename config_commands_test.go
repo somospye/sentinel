@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"sentinel/internal/automod"
@@ -179,6 +181,87 @@ func TestHandleConfigSendsTestMessageOnlyAfterConfirmation(t *testing.T) {
 	}
 	if reply := click("102", confirm.CustomID, 1); reply.Content != "Listo: mensaje de prueba enviado." {
 		t.Fatal(reply.Content)
+	}
+}
+
+func TestConfigAdjustRecordsImagePolicyOnlyAfterSave(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.json")
+	open := func() *automod.Manager {
+		m := automod.NewManager(path)
+		t.Cleanup(m.CloseImages)
+		if err := m.ConfigError(); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	m := open()
+	s := configSession(t, "100", "20")
+	adjust := func(actor string, review bool) string {
+		t.Helper()
+		var reply discordgo.Message
+		s.Client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			switch r.Method + " " + strings.TrimPrefix(r.URL.Path, "/api/v"+discordgo.APIVersion) {
+			case "POST /interactions/1/token/callback":
+				w.WriteHeader(http.StatusNoContent)
+			case "PATCH /webhooks/2/token/messages/@original":
+				if err := json.NewDecoder(r.Body).Decode(&reply); err != nil {
+					t.Fatal(err)
+				}
+				w.WriteString(`{}`)
+			default:
+				t.Fatalf("unexpected Discord request: %s %s", r.Method, r.URL.Path)
+			}
+			return w.Result(), nil
+		})
+		handleConfig(s, &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
+			ID: "1", AppID: "2", Token: "token", GuildID: "100", Type: discordgo.InteractionApplicationCommand,
+			Member: &discordgo.Member{User: &discordgo.User{ID: actor}, Permissions: discordgo.PermissionManageGuild},
+			Data: discordgo.ApplicationCommandInteractionData{Name: "config", Options: []*discordgo.ApplicationCommandInteractionDataOption{
+				{Name: "ajustar", Type: discordgo.ApplicationCommandOptionSubCommand, Options: []*discordgo.ApplicationCommandInteractionDataOption{{Name: "revisar-imagenes", Type: discordgo.ApplicationCommandOptionBoolean, Value: review}}},
+			}},
+		}}, m, "")
+		return reply.Content
+	}
+	for _, choice := range []struct {
+		actor  string
+		review bool
+	}{{"31", true}, {"32", false}} {
+		start := time.Now()
+		reply := adjust(choice.actor, choice.review)
+		end := time.Now()
+		if !strings.Contains(reply, "Configuración de Sentinel") {
+			t.Fatal(reply)
+		}
+		m = open()
+		c := m.ConfigFor("100")
+		if c.ReviewImages != choice.review || c.ImagePolicyChosenBy != choice.actor || c.ImagePolicyChosenAt.Before(start) || c.ImagePolicyChosenAt.After(end) {
+			t.Fatalf("incorrect persisted choice: %+v", c)
+		}
+		if other := m.ConfigFor("200"); other != (automod.Config{}) {
+			t.Fatalf("choice leaked across guilds: %+v", other)
+		}
+	}
+	before := m.ConfigFor("100")
+	// Take the storage directory offline so CreateTemp fails even with elevated permissions.
+	if err := os.Rename(dir, dir+"-offline"); err != nil {
+		t.Fatal(err)
+	}
+	if reply := adjust("33", true); !strings.Contains(reply, "No se guardó ningún cambio") {
+		t.Fatal(reply)
+	}
+	if got := m.ConfigFor("100"); got != before {
+		t.Fatalf("failed save changed live policy: %+v", got)
+	}
+	if err := os.Rename(dir+"-offline", dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := open().ConfigFor("100"); got != before {
+		t.Fatalf("failed save changed persisted policy: %+v", got)
 	}
 }
 

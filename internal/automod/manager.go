@@ -33,10 +33,12 @@ type BotSession interface {
 }
 
 type Config struct {
-	ReviewImages    bool   `json:"review_images,omitempty"`
-	LogChannelID    string `json:"log_channel_id"`
-	EventsChannelID string `json:"events_channel_id"`
-	NSFWDetection   bool   `json:"nsfw_detection"`
+	ReviewImages        bool      `json:"review_images"`
+	ImagePolicyChosenBy string    `json:"image_policy_chosen_by,omitempty"`
+	ImagePolicyChosenAt time.Time `json:"image_policy_chosen_at,omitzero"`
+	LogChannelID        string    `json:"log_channel_id"`
+	EventsChannelID     string    `json:"events_channel_id"`
+	NSFWDetection       bool      `json:"nsfw_detection"`
 }
 
 type Manager struct {

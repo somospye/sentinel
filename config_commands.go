@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"sentinel/internal/automod"
@@ -54,6 +55,9 @@ func configPanel(c automod.Config, detector bool) (string, []discordgo.MessageCo
 	policy := "Expulsión y limpieza automáticas"
 	if c.ReviewImages {
 		policy = "Revisión por moderadores"
+	}
+	if c.ImagePolicyChosenBy != "" && !c.ImagePolicyChosenAt.IsZero() {
+		policy += fmt.Sprintf(" (elegida por `%s` el <t:%d:f>)", c.ImagePolicyChosenBy, c.ImagePolicyChosenAt.Unix())
 	}
 	text := fmt.Sprintf("**Configuración de Sentinel**\nSanciones: %s\nEventos: %s\nNSFW: %s\nCoincidencia de imagen: %s\nElige el canal de sanciones abajo. Para otros ajustes usa `/config ajustar`.", channel(c.LogChannelID), channel(c.EventsChannelID), nsfw, policy)
 	rows := []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{MenuType: discordgo.ChannelSelectMenu, CustomID: "cfg:channel", Placeholder: "Elegir canal de sanciones", ChannelTypes: []discordgo.ChannelType{discordgo.ChannelTypeGuildText}, MaxValues: 1}}}}
@@ -138,6 +142,8 @@ func handleConfig(s *discordgo.Session, i *discordgo.InteractionCreate, m *autom
 					c.NSFWDetection = o.BoolValue()
 				case "revisar-imagenes":
 					c.ReviewImages = o.BoolValue()
+					c.ImagePolicyChosenBy = i.Member.User.ID
+					c.ImagePolicyChosenAt = time.Now().UTC()
 				}
 			}
 		})
