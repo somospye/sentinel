@@ -27,6 +27,7 @@ type MessageActions struct {
 
 type ActionResult struct {
 	MessageActions
+	Kick    OperationStatus
 	Summary string
 	Purge   *PurgeResult
 }
@@ -119,7 +120,8 @@ func (m *Manager) KickAndPurge(s BotSession, msg *discordgo.Message, reason, det
 	result.Deletion = operationStatus(s.ChannelMessageDelete(msg.ChannelID, msg.ID))
 	result.Timeout = Skipped
 	parts := []string{result.MessageActions.summary()}
-	switch operationStatus(s.GuildMemberDelete(msg.GuildID, msg.Author.ID)) {
+	result.Kick = operationStatus(s.GuildMemberDelete(msg.GuildID, msg.Author.ID))
+	switch result.Kick {
 	case Rejected:
 		parts = append(parts, "Expulsión no aplicada", "Purga no intentada")
 	case Unconfirmed:

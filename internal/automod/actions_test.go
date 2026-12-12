@@ -3,6 +3,8 @@ package automod
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -14,7 +16,7 @@ import (
 type actionSession struct {
 	BotSession
 	deleteErr, kickErr, timeoutErr, sendErr, channelsErr, messagesErr error
-	deletes, kicks, timeouts, sends                                   int
+	deletes, kicks, timeouts, sends, channelLists                     int
 	timeoutUntil                                                      time.Time
 	noticeChannel                                                     string
 	notice                                                            *discordgo.MessageSend
@@ -34,6 +36,7 @@ func (s *actionSession) GuildMemberTimeout(_, _ string, until *time.Time, _ ...d
 	return s.timeoutErr
 }
 func (s *actionSession) GuildChannels(_ string, _ ...discordgo.RequestOption) ([]*discordgo.Channel, error) {
+	s.channelLists++
 	return []*discordgo.Channel{{ID: "c", Type: discordgo.ChannelTypeGuildText}}, s.channelsErr
 }
 func (s *actionSession) ChannelMessages(_ string, _ int, _, _, _ string, _ ...discordgo.RequestOption) ([]*discordgo.Message, error) {
@@ -64,6 +67,42 @@ func TestActionPartialAndNotificationFailure(t *testing.T) {
 	}
 	if strings.Contains(s.notice.Embeds[0].Description, "sensitive") || len(s.notice.Files) != 0 {
 		t.Fatal("notice contains sensitive evidence")
+	}
+}
+
+func TestKickAndPurgePersistsKickFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want OperationStatus
+		text string
+	}{
+		{"discord_403", &discordgo.RESTError{Response: &http.Response{StatusCode: http.StatusForbidden}}, Rejected, "Expulsión no aplicada"},
+		{"network_failure", &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset")}, Unconfirmed, "Expulsión no confirmada"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			m := &Manager{cases: NewCaseStore(dir)}
+			msg := &discordgo.Message{ID: "1", GuildID: "2", ChannelID: "3", Author: &discordgo.User{ID: "4"}}
+			s := &actionSession{kickErr: tc.err}
+			result := m.KickAndPurge(s, msg, "Scam", "", nil)
+			m = &Manager{cases: NewCaseStore(dir)}
+			c, err := m.GetCase(msg.GuildID, msg.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.Kick != tc.want || result.Kick != tc.want || c.Purge != nil || result.Purge != nil {
+				t.Fatalf("kick: returned %q, reopened %q; want %q and no purge", result.Kick, c.Kick, tc.want)
+			}
+			if c.Result != "Mensaje eliminado · "+tc.text+" · Purga no intentada" || result.Summary != c.Result {
+				t.Fatalf("unexpected summary: returned %q, reopened %q", result.Summary, c.Result)
+			}
+			// Redelivery after restart must not retry an uncertain or rejected kick.
+			m.KickAndPurge(s, msg, "Scam", "", nil)
+			if s.kicks != 1 || s.channelLists != 0 || s.deletes != 1 {
+				t.Fatalf("kicks=%d, purge scans=%d, message deletes=%d", s.kicks, s.channelLists, s.deletes)
+			}
+		})
 	}
 }
 
@@ -138,6 +177,9 @@ func TestKickAndPurgeCountsOnlyConfirmedDeletes(t *testing.T) {
 	c, err := NewCaseStore(dir).Get(msg.GuildID, msg.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if c.Kick != Applied || result.Kick != Applied {
+		t.Fatalf("expected confirmed kick despite incomplete purge: returned %q, reopened %q", result.Kick, c.Kick)
 	}
 	wantPurge := PurgeResult{ChannelsExamined: 1, ChannelsUnchecked: 1, MessagesExamined: 3, MemberMessages: 2, DeletesConfirmed: 1, DeletesUnconfirmed: 1}
 	if result.Purge == nil || *result.Purge != wantPurge {

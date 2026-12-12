@@ -17,17 +17,18 @@ import (
 // Case contains metadata only; message content, detail and evidence are never stored.
 type Case struct {
 	MessageActions
-	ChannelID string       `json:"channel_id,omitempty"`
-	ID        string       `json:"id"`
-	GuildID   string       `json:"guild_id"`
-	UserID    string       `json:"user_id"`
-	Reason    string       `json:"reason"`
-	Result    string       `json:"result"`
-	Purge     *PurgeResult `json:"purge,omitempty"`
-	Status    string       `json:"status"`
-	CreatedAt time.Time    `json:"created_at"`
-	UpdatedAt time.Time    `json:"updated_at"`
-	Reviewer  string       `json:"reviewer,omitempty"`
+	Kick      OperationStatus `json:"kick,omitempty"`
+	ChannelID string          `json:"channel_id,omitempty"`
+	ID        string          `json:"id"`
+	GuildID   string          `json:"guild_id"`
+	UserID    string          `json:"user_id"`
+	Reason    string          `json:"reason"`
+	Result    string          `json:"result"`
+	Purge     *PurgeResult    `json:"purge,omitempty"`
+	Status    string          `json:"status"`
+	CreatedAt time.Time       `json:"created_at"`
+	UpdatedAt time.Time       `json:"updated_at"`
+	Reviewer  string          `json:"reviewer,omitempty"`
 }
 type CaseStore struct {
 	dir string
@@ -147,6 +148,7 @@ func (cs *CaseStore) transition(guild, id, from, to, reviewer string, result Act
 		c.Reviewer = reviewer
 		c.Result, c.Purge = result.Summary, result.Purge
 		c.MessageActions = result.MessageActions
+		c.Kick = result.Kick
 		c.UpdatedAt = time.Now().UTC()
 		all[id] = c
 		return true, nil
