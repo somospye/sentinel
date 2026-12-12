@@ -1,6 +1,10 @@
 package automod
 
 import (
+	"image"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +34,60 @@ func TestAnalyzeMessageAtImageCapacityNotifiesWithoutSanction(t *testing.T) {
 	}
 	if s.deletes != 0 || s.timeouts != 0 || s.kicks != 0 {
 		t.Errorf("unexpected sanctions: deletes=%d timeouts=%d kicks=%d", s.deletes, s.timeouts, s.kicks)
+	}
+}
+
+// The two synthetic PNGs identify the detector result by width; no model or Discord connection is needed.
+type fixtureScanner struct{ ImageScanner }
+
+func (fixtureScanner) CompareGuild(_ string, img image.Image) (bool, error) {
+	return img.Bounds().Dx() == 2, nil
+}
+
+type fixtureClassifier struct{ hits int }
+
+func (c *fixtureClassifier) Classify(img image.Image) (bool, float32, error) {
+	if img.Bounds().Dx() == 1 {
+		c.hits++
+		return true, 1, nil
+	}
+	return false, 0, nil
+}
+func (*fixtureClassifier) Close() {}
+
+func TestScamReviewPrecedesNSFW(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		width := 1
+		if r.URL.Path == "/scam" {
+			width = 2
+		}
+		if err := png.Encode(w, image.NewGray(image.Rect(0, 0, width, 1))); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	for _, order := range [][]string{{"nsfw", "scam"}, {"scam", "nsfw"}} {
+		t.Run(strings.Join(order, "_then_"), func(t *testing.T) {
+			classifier := &fixtureClassifier{}
+			m := &Manager{Scanner: fixtureScanner{}, NSFW: classifier, cases: NewCaseStore(t.TempDir()), GuildConfig: map[string]*Config{"2": {NSFWDetection: true, ReviewImages: true}}, messageHistory: make(map[string][]messageEntry), LastActivity: make(map[string]time.Time)}
+			msg := &discordgo.Message{ID: "1", GuildID: "2", ChannelID: "3", Author: &discordgo.User{ID: "4"}}
+			for _, kind := range order {
+				msg.Attachments = append(msg.Attachments, &discordgo.MessageAttachment{ContentType: "image/png", URL: server.URL + "/" + kind})
+			}
+			s := &actionSession{}
+			m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: msg})
+			m.imageJobs.stop()
+			if order[0] == "nsfw" && classifier.hits != 1 {
+				t.Fatal("NSFW fixture was not classified before the scam match")
+			}
+			cases, err := m.ListCases(msg.GuildID, "", false)
+			if err != nil || len(cases) != 1 || cases[0].ID != msg.ID || cases[0].Status != "pending" || cases[0].Reason != ScamImageReason {
+				t.Fatalf("want one pending scam case, got %+v (err=%v)", cases, err)
+			}
+			if s.deletes != 0 || s.timeouts != 0 || s.kicks != 0 {
+				t.Fatalf("unexpected sanctions: deletes=%d timeouts=%d kicks=%d", s.deletes, s.timeouts, s.kicks)
+			}
+		})
 	}
 }
 

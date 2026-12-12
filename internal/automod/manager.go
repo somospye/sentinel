@@ -43,7 +43,7 @@ type Manager struct {
 	imageJobs      imageJobs
 	cases          *CaseStore
 	Scanner        ImageScanner
-	NSFW           *NSFWDetector
+	NSFW           NSFWClassifier
 	ScamFilters    []*regexp2.Regexp
 	SpamFilters    []IFilter
 	GuildConfig    map[string]*Config
@@ -86,9 +86,9 @@ func NewManager(configPath string) *Manager {
 	if err != nil {
 		fmt.Printf("Advertencia: no se pudo cargar el detector NSFW: %v\n", err)
 	} else {
+		m.NSFW = nsfw
 		fmt.Println("Detector NSFW cargado (vit-base-nsfw-detector)")
 	}
-	m.NSFW = nsfw
 
 	return m
 }

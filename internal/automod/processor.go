@@ -161,6 +161,11 @@ func (c *CLIPScanner) CompareGuild(guild string, img image.Image) (bool, error) 
 
 const nsfwModelPath = "models/vit_nsfw.onnx"
 
+type NSFWClassifier interface {
+	Classify(image.Image) (bool, float32, error)
+	Close()
+}
+
 type NSFWDetector struct {
 	session      *ort.AdvancedSession
 	inputTensor  *ort.Tensor[float32]
