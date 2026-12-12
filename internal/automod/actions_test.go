@@ -70,6 +70,30 @@ func TestActionPartialAndNotificationFailure(t *testing.T) {
 	}
 }
 
+func TestTakeActionDoesNotRepeatAppliedSanctionsAfterNoticeFailure(t *testing.T) {
+	dir := t.TempDir()
+	m := &Manager{cases: NewCaseStore(dir), GuildConfig: map[string]*Config{"2": {LogChannelID: "staff"}}}
+	msg := &discordgo.Message{ID: "1", GuildID: "2", ChannelID: "3", Author: &discordgo.User{ID: "4"}}
+	s := &actionSession{sendErr: errors.New("staff notice rejected")}
+	m.TakeAction(s, msg, "Spam", "", time.Minute, nil)
+	if s.sends != 1 || s.noticeChannel != "staff" || s.deletes != 1 || s.timeouts != 1 {
+		t.Fatalf("first delivery: deletes=%d timeouts=%d notices=%d channel=%q", s.deletes, s.timeouts, s.sends, s.noticeChannel)
+	}
+
+	reopened := &Manager{cases: NewCaseStore(dir), GuildConfig: m.GuildConfig}
+	c, err := reopened.GetCase(msg.GuildID, msg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Deletion != Applied || c.Timeout != Applied || c.TimeoutUntil == nil || !c.TimeoutUntil.Equal(s.timeoutUntil) || s.timeoutUntil.IsZero() {
+		t.Fatalf("reopened case: %+v; want both actions applied until %v", c.MessageActions, s.timeoutUntil)
+	}
+	reopened.TakeAction(s, msg, "Spam", "", time.Minute, nil)
+	if s.deletes != 1 || s.timeouts != 1 {
+		t.Fatalf("after redelivery: deletes=%d timeouts=%d; want one each", s.deletes, s.timeouts)
+	}
+}
+
 func TestKickAndPurgePersistsKickFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name string
