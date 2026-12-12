@@ -79,11 +79,20 @@ type partialPurgeSession struct {
 	actionSession
 	batches    [][]string
 	individual []string
+	reads      []string
 }
 
-func (*partialPurgeSession) ChannelMessages(_ string, _ int, _, _, _ string, _ ...discordgo.RequestOption) ([]*discordgo.Message, error) {
+func (*partialPurgeSession) GuildChannels(string, ...discordgo.RequestOption) ([]*discordgo.Channel, error) {
+	return []*discordgo.Channel{{ID: "hidden", Type: discordgo.ChannelTypeGuildText}, {ID: "c", Type: discordgo.ChannelTypeGuildText}, {ID: "voice", Type: discordgo.ChannelTypeGuildVoice}}, nil
+}
+
+func (s *partialPurgeSession) ChannelMessages(channel string, limit int, before, after, around string, _ ...discordgo.RequestOption) ([]*discordgo.Message, error) {
+	s.reads = append(s.reads, fmt.Sprintf("%s:%d:%s:%s:%s", channel, limit, before, after, around))
+	if channel == "hidden" {
+		return nil, errors.New("missing access")
+	}
 	author := &discordgo.User{ID: "4"}
-	return []*discordgo.Message{{ID: "11", Author: author}, {ID: "12", Author: author}}, nil
+	return []*discordgo.Message{{ID: "11", Author: author}, {ID: "12", Author: author}, {ID: "13", Author: &discordgo.User{ID: "5"}}}, nil
 }
 
 func (s *partialPurgeSession) ChannelMessagesBulkDelete(_ string, ids []string, _ ...discordgo.RequestOption) error {
@@ -106,6 +115,9 @@ func TestKickAndPurgeCountsOnlyConfirmedDeletes(t *testing.T) {
 	s := &partialPurgeSession{}
 	m.KickAndPurge(s, msg, "Scam", "", nil)
 
+	if !slices.Equal(s.reads, []string{"hidden:100:::", "c:100:::"}) {
+		t.Fatalf("unexpected channel reads: %v", s.reads)
+	}
 	if s.kicks != 1 || len(s.batches) != 1 || !slices.Equal(s.batches[0], []string{"11", "12"}) {
 		t.Fatalf("kicks=%d bulk deletes=%v", s.kicks, s.batches)
 	}
@@ -121,7 +133,8 @@ func TestKickAndPurgeCountsOnlyConfirmedDeletes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for source, text := range map[string]string{"staff notice": s.notice.Embeds[0].Description, "saved case": c.Result} {
-		if !strings.Contains(text, "Purga incompleta (1 mensajes eliminados)") && !strings.Contains(text, "Purga incompleta (1 mensaje eliminado)") {
+		const want = "Purga incompleta. Canales de texto examinados: 1; sin comprobar: 1. Mensajes examinados: 3 (hasta 100 por canal); del miembro: 2. Borrados confirmados: 1; sin confirmar: 1."
+		if !strings.Contains(text, want) {
 			t.Errorf("%s: %q", source, text)
 		}
 	}
