@@ -81,22 +81,25 @@ func caseAccess(s *discordgo.Session, guild, actor, target string) error {
 	}
 	highest := func(m *discordgo.Member) *discordgo.Role {
 		top := rolemap[guild]
+		if top == nil {
+			return nil
+		}
 		for _, id := range m.Roles {
 			r := rolemap[id]
-			if r != nil && (top == nil || r.Position > top.Position || (r.Position == top.Position && r.ID < top.ID)) {
+			if r == nil { // The member and role catalog are separate Discord snapshots.
+				return nil
+			}
+			if r.Position > top.Position {
 				top = r
 			}
 		}
 		return top
 	}
-	above := func(m *discordgo.Member, id string) bool {
-		if id == g.OwnerID {
-			return true
-		}
-		x, y := highest(m), highest(t)
-		return x != nil && y != nil && x.Position > y.Position
+	actorRole, botRole, targetRole := highest(a), highest(b), highest(t)
+	if actorRole == nil || botRole == nil || targetRole == nil {
+		return fmt.Errorf("no se pudo verificar la jerarquía de roles; vuelve a revisar el caso")
 	}
-	if !above(a, actor) || !above(b, bot.ID) {
+	if (actor != g.OwnerID && actorRole.Position <= targetRole.Position) || botRole.Position <= targetRole.Position {
 		return fmt.Errorf("jerarquía insuficiente")
 	}
 	return nil
