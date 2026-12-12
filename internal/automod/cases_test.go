@@ -2,7 +2,10 @@ package automod
 
 import (
 	"sync"
+	"sync/atomic"
 	"testing"
+
+	"github.com/bwmarrin/discordgo"
 )
 
 func TestCaseIsolationAndPersistence(t *testing.T) {
@@ -51,6 +54,70 @@ func TestCaseClaimOnlyOnce(t *testing.T) {
 		t.Fatal("claim repeated after restart")
 	}
 }
+
+type caseSession struct {
+	BotSession
+	kick func(guild, user string) error
+}
+
+func (s caseSession) GuildMemberDelete(guild, user string, _ ...discordgo.RequestOption) error {
+	return s.kick(guild, user)
+}
+
+func TestConfirmCaseKicksOnlyOnce(t *testing.T) {
+	dir := t.TempDir()
+	m := &Manager{cases: NewCaseStore(dir)}
+	c := Case{ID: "1", GuildID: "2", UserID: "3", Status: "pending"}
+	if err := m.cases.create(c); err != nil {
+		t.Fatal(err)
+	}
+
+	var kicks atomic.Int32
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	s := caseSession{kick: func(guild, user string) error {
+		if guild != c.GuildID || user != c.UserID {
+			t.Errorf("unexpected kick target: guild=%s user=%s", guild, user)
+		}
+		if kicks.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+		return nil
+	}}
+
+	first := make(chan error, 1)
+	go func() { first <- m.ConfirmCase(s, c.GuildID, c.ID, "4") }()
+	select {
+	case <-entered: // Discord has not answered the first moderator yet.
+	case err := <-first:
+		t.Fatalf("first confirmation returned without requesting a kick: %v", err)
+	}
+	if err := m.ConfirmCase(s, c.GuildID, c.ID, "5"); err == nil {
+		t.Error("second moderator confirmed the in-flight case")
+	}
+	unblock()
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if n := kicks.Load(); n != 1 {
+		t.Fatalf("concurrent confirmations requested %d kicks; want 1", n)
+	}
+
+	reopened := &Manager{cases: NewCaseStore(dir)}
+	if err := reopened.ConfirmCase(s, c.GuildID, c.ID, "5"); err == nil {
+		t.Error("confirmed again after reopening the store")
+	}
+	if n := kicks.Load(); n != 1 {
+		t.Errorf("kick count after reopening: %d; want 1", n)
+	}
+	got, err := reopened.GetCase(c.GuildID, c.ID)
+	if err != nil || got.Status != "confirmed" || got.Reviewer != "4" {
+		t.Fatalf("persisted status=%q reviewer=%q err=%v; want confirmed by 4", got.Status, got.Reviewer, err)
+	}
+}
+
 func TestInvalidGuildID(t *testing.T) {
 	s := NewCaseStore(t.TempDir())
 	if _, err := s.List("../escape", "", false); err == nil {
