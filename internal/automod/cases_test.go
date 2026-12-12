@@ -1,6 +1,9 @@
 package automod
 
 import (
+	"errors"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
@@ -127,8 +130,43 @@ func TestConfirmCaseKicksOnlyOnce(t *testing.T) {
 		t.Errorf("kick count after reopening: %d; want 1", n)
 	}
 	got, err := reopened.GetCase(c.GuildID, c.ID)
-	if err != nil || got.Status != "confirmed" || got.Reviewer != "4" {
-		t.Fatalf("persisted status=%q reviewer=%q err=%v; want confirmed by 4", got.Status, got.Reviewer, err)
+	if err != nil || got.Status != "confirmed" || got.Kick != Applied || got.Reviewer != "4" {
+		t.Fatalf("persisted status=%q kick=%q reviewer=%q err=%v; want confirmed and applied by 4", got.Status, got.Kick, got.Reviewer, err)
+	}
+}
+
+func TestConfirmCasePersistsKickFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want OperationStatus
+	}{
+		{"discord_403", &discordgo.RESTError{Response: &http.Response{StatusCode: http.StatusForbidden}}, Rejected},
+		{"connection_lost", &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset")}, Unconfirmed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			m := &Manager{cases: NewCaseStore(dir)}
+			c := Case{ID: "1", GuildID: "2", UserID: "3", Status: "pending"}
+			if err := m.cases.create(c); err != nil {
+				t.Fatal(err)
+			}
+			s := &actionSession{kickErr: tc.err}
+			if err := m.ConfirmCase(s, c.GuildID, c.ID, "4"); !errors.Is(err, tc.err) {
+				t.Fatalf("expected kick error, got %v", err)
+			}
+			reopened := &Manager{cases: NewCaseStore(dir)}
+			if err := reopened.ConfirmCase(s, c.GuildID, c.ID, "5"); err == nil {
+				t.Fatal("second confirmation accepted")
+			}
+			got, err := reopened.GetCase(c.GuildID, c.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Kick != tc.want || got.Reviewer != "4" || s.kicks != 1 {
+				t.Fatalf("kick=%q reviewer=%q calls=%d; want %q, original reviewer, one call", got.Kick, got.Reviewer, s.kicks, tc.want)
+			}
+		})
 	}
 }
 

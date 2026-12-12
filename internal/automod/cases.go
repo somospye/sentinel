@@ -219,12 +219,18 @@ func (m *Manager) ConfirmCase(s BotSession, guild, id, reviewer string) error {
 		return err
 	}
 	err = s.GuildMemberDelete(guild, c.UserID)
-	status, result := "confirmed", "Kick aplicado (sin purga)"
-	if err != nil {
-		status = "failed"
-		result = "Kick falló o resultado incierto; verificar en Discord"
+	result := ActionResult{Kick: operationStatus(err)}
+	status := "failed"
+	switch result.Kick {
+	case Applied:
+		status = "confirmed"
+		result.Summary = "Kick aplicado (sin purga)"
+	case Rejected:
+		result.Summary = "Expulsión no aplicada: Discord rechazó la solicitud."
+	case Unconfirmed:
+		result.Summary = "Expulsión no confirmada. Comprueba el miembro en Discord antes de repetir la acción."
 	}
-	saveErr := m.cases.transition(guild, id, "executing", status, reviewer, ActionResult{Summary: result})
+	saveErr := m.cases.transition(guild, id, "executing", status, reviewer, result)
 	if saveErr != nil {
 		return fmt.Errorf("resultado incierto: %w", saveErr)
 	}
