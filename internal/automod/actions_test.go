@@ -65,12 +65,12 @@ func TestKickFailureAndIncompletePurge(t *testing.T) {
 	msg := &discordgo.Message{ID: "m", GuildID: "g", ChannelID: "c", Author: &discordgo.User{ID: "u"}}
 	s := &actionSession{kickErr: errors.New("kick")}
 	got := m.KickAndPurge(s, msg, "Scam", "", nil)
-	if !strings.Contains(got, "Expulsión no aplicada") || !strings.Contains(got, "Purga no intentada") || s.sends != 1 {
+	if !strings.Contains(got.Summary, "Expulsión no aplicada") || !strings.Contains(got.Summary, "Purga no intentada") || s.sends != 1 {
 		t.Fatal(got)
 	}
 	s = &actionSession{messagesErr: errors.New("fetch")}
 	got = m.KickAndPurge(s, msg, "Scam", "", nil)
-	if !strings.Contains(got, "Expulsión aplicada") || !strings.Contains(got, "Purga incompleta") {
+	if !strings.Contains(got.Summary, "Expulsión aplicada") || !strings.Contains(got.Summary, "Purga incompleta") {
 		t.Fatal(got)
 	}
 }
@@ -113,7 +113,7 @@ func TestKickAndPurgeCountsOnlyConfirmedDeletes(t *testing.T) {
 	m := &Manager{cases: NewCaseStore(dir), GuildConfig: map[string]*Config{"2": {LogChannelID: "staff"}}}
 	msg := &discordgo.Message{ID: "10", GuildID: "2", ChannelID: "c", Author: &discordgo.User{ID: "4"}}
 	s := &partialPurgeSession{}
-	m.KickAndPurge(s, msg, "Scam", "", nil)
+	result := m.KickAndPurge(s, msg, "Scam", "", nil)
 
 	if !slices.Equal(s.reads, []string{"hidden:100:::", "c:100:::"}) {
 		t.Fatalf("unexpected channel reads: %v", s.reads)
@@ -131,6 +131,13 @@ func TestKickAndPurgeCountsOnlyConfirmedDeletes(t *testing.T) {
 	c, err := NewCaseStore(dir).Get(msg.GuildID, msg.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	wantPurge := PurgeResult{ChannelsExamined: 1, ChannelsUnchecked: 1, MessagesExamined: 3, MemberMessages: 2, DeletesConfirmed: 1, DeletesUnconfirmed: 1}
+	if result.Purge == nil || *result.Purge != wantPurge {
+		t.Fatalf("returned purge = %+v, want %+v", result.Purge, wantPurge)
+	}
+	if c.Purge == nil || *c.Purge != wantPurge {
+		t.Fatalf("reopened purge = %+v, want %+v", c.Purge, wantPurge)
 	}
 	for source, text := range map[string]string{"staff notice": s.notice.Embeds[0].Description, "saved case": c.Result} {
 		const want = "Purga incompleta. Canales de texto examinados: 1; sin comprobar: 1. Mensajes examinados: 3 (hasta 100 por canal); del miembro: 2. Borrados confirmados: 1; sin confirmar: 1."

@@ -16,16 +16,17 @@ import (
 
 // Case contains metadata only; message content, detail and evidence are never stored.
 type Case struct {
-	ChannelID string    `json:"channel_id,omitempty"`
-	ID        string    `json:"id"`
-	GuildID   string    `json:"guild_id"`
-	UserID    string    `json:"user_id"`
-	Reason    string    `json:"reason"`
-	Result    string    `json:"result"`
-	Status    string    `json:"status"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
-	Reviewer  string    `json:"reviewer,omitempty"`
+	ChannelID string       `json:"channel_id,omitempty"`
+	ID        string       `json:"id"`
+	GuildID   string       `json:"guild_id"`
+	UserID    string       `json:"user_id"`
+	Reason    string       `json:"reason"`
+	Result    string       `json:"result"`
+	Purge     *PurgeResult `json:"purge,omitempty"`
+	Status    string       `json:"status"`
+	CreatedAt time.Time    `json:"created_at"`
+	UpdatedAt time.Time    `json:"updated_at"`
+	Reviewer  string       `json:"reviewer,omitempty"`
 }
 type CaseStore struct {
 	dir string
@@ -135,7 +136,7 @@ func (cs *CaseStore) List(guild, user string, pending bool) ([]Case, error) {
 	})
 	return out, err
 }
-func (cs *CaseStore) transition(guild, id, from, to, reviewer, result string) error {
+func (cs *CaseStore) transition(guild, id, from, to, reviewer string, result ActionResult) error {
 	return cs.transact(guild, func(all map[string]Case) (bool, error) {
 		c, ok := all[id]
 		if !ok || c.Status != from {
@@ -143,7 +144,7 @@ func (cs *CaseStore) transition(guild, id, from, to, reviewer, result string) er
 		}
 		c.Status = to
 		c.Reviewer = reviewer
-		c.Result = result
+		c.Result, c.Purge = result.Summary, result.Purge
 		c.UpdatedAt = time.Now().UTC()
 		all[id] = c
 		return true, nil
@@ -161,7 +162,7 @@ func (m *Manager) startAction(msg *discordgo.Message, reason string) bool {
 	}
 	return err == nil
 }
-func (m *Manager) actionCase(guildID, msgID, userID, reason, result string) string {
+func (m *Manager) actionCase(guildID, msgID string, result ActionResult) string {
 	if m.cases == nil {
 		return ""
 	}
@@ -201,7 +202,7 @@ func (m *Manager) ListCases(guild, user string, pending bool) ([]Case, error) {
 	return m.cases.List(guild, user, pending)
 }
 func (m *Manager) DiscardCase(guild, id, reviewer string) error {
-	return m.cases.transition(guild, id, "pending", "discarded", reviewer, "Descartado")
+	return m.cases.transition(guild, id, "pending", "discarded", reviewer, ActionResult{Summary: "Descartado"})
 }
 
 // ConfirmCase must only be called after fresh permission and hierarchy checks.
@@ -210,7 +211,7 @@ func (m *Manager) ConfirmCase(s BotSession, guild, id, reviewer string) error {
 	if err != nil {
 		return err
 	}
-	if err = m.cases.transition(guild, id, "pending", "executing", reviewer, "Kick solicitado; resultado incierto hasta completar"); err != nil {
+	if err = m.cases.transition(guild, id, "pending", "executing", reviewer, ActionResult{Summary: "Kick solicitado; resultado incierto hasta completar"}); err != nil {
 		return err
 	}
 	err = s.GuildMemberDelete(guild, c.UserID)
@@ -219,7 +220,7 @@ func (m *Manager) ConfirmCase(s BotSession, guild, id, reviewer string) error {
 		status = "failed"
 		result = "Kick falló o resultado incierto; verificar en Discord"
 	}
-	saveErr := m.cases.transition(guild, id, "executing", status, reviewer, result)
+	saveErr := m.cases.transition(guild, id, "executing", status, reviewer, ActionResult{Summary: result})
 	if saveErr != nil {
 		return fmt.Errorf("resultado incierto: %w", saveErr)
 	}

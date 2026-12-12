@@ -10,15 +10,30 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
+type ActionResult struct {
+	Summary string
+	Purge   *PurgeResult
+}
+
+type PurgeResult struct {
+	ChannelListUnavailable bool `json:"channel_list_unavailable,omitempty"`
+	ChannelsExamined       int  `json:"channels_examined"`
+	ChannelsUnchecked      int  `json:"channels_unchecked"`
+	MessagesExamined       int  `json:"messages_examined"`
+	MemberMessages         int  `json:"member_messages"`
+	DeletesConfirmed       int  `json:"deletes_confirmed"`
+	DeletesUnconfirmed     int  `json:"deletes_unconfirmed"`
+}
+
 // actionNotice deliberately excludes message content, detector details and images.
-func (m *Manager) actionNotice(s BotSession, msg *discordgo.Message, reason, result string) {
-	id := m.actionCase(msg.GuildID, msg.ID, msg.Author.ID, reason, result)
+func (m *Manager) actionNotice(s BotSession, msg *discordgo.Message, reason string, result ActionResult) {
+	id := m.actionCase(msg.GuildID, msg.ID, result)
 	channel := m.GetLogChannel(msg.GuildID)
 	if channel == "" {
 		return
 	}
 	data := &discordgo.MessageSend{Embeds: []*discordgo.MessageEmbed{{
-		Title: "🚨 Automod", Description: fmt.Sprintf("%s · **%s**\nMiembro: `%s`", result, reason, msg.Author.ID),
+		Title: "🚨 Automod", Description: fmt.Sprintf("%s · **%s**\nMiembro: `%s`", result.Summary, reason, msg.Author.ID),
 		Color: 0xff0000, Timestamp: time.Now().Format(time.RFC3339), Footer: &discordgo.MessageEmbedFooter{Text: "Sentinel Automod"},
 	}}}
 	if id != "" {
@@ -55,66 +70,79 @@ func (m *Manager) TakeAction(s BotSession, msg *discordgo.Message, reason, detai
 			result += fmt.Sprintf(" · Aislamiento aplicado hasta <t:%d:f>", until.Unix())
 		}
 	}
-	m.actionNotice(s, msg, reason, result)
+	m.actionNotice(s, msg, reason, ActionResult{Summary: result})
 	return result
 }
 
-func (m *Manager) KickAndPurge(s BotSession, msg *discordgo.Message, reason, detail string, cropData []byte) string {
+func (m *Manager) KickAndPurge(s BotSession, msg *discordgo.Message, reason, detail string, cropData []byte) ActionResult {
 	if !m.startAction(msg, reason) {
-		return "Acción no iniciada"
+		return ActionResult{Summary: "Acción no iniciada"}
 	}
 	parts := []string{"Mensaje eliminado"}
 	if err := s.ChannelMessageDelete(msg.ChannelID, msg.ID); err != nil {
 		parts[0] = actionFailure(err, "Mensaje no eliminado", "Borrado no confirmado")
 	}
+	var result ActionResult
 	if err := s.GuildMemberDelete(msg.GuildID, msg.Author.ID); err != nil {
 		parts = append(parts, actionFailure(err, "Expulsión no aplicada", "Expulsión no confirmada"), "Purga no intentada")
 	} else {
-		parts = append(parts, "Expulsión aplicada", purgeRecentMessages(s, msg.GuildID, msg.Author.ID))
+		purge := purgeRecentMessages(s, msg.GuildID, msg.Author.ID)
+		result.Purge = &purge
+		parts = append(parts, "Expulsión aplicada", purge.Summary())
 	}
-	result := strings.Join(parts, " · ")
+	result.Summary = strings.Join(parts, " · ")
 	m.actionNotice(s, msg, reason, result)
 	return result
 }
 
-func purgeRecentMessages(s BotSession, guildID, userID string) string {
+const purgeReadLimit = 100
+
+func purgeRecentMessages(s BotSession, guildID, userID string) PurgeResult {
 	channels, err := s.GuildChannels(guildID)
 	if err != nil {
-		return "Purga incompleta. No se pudo obtener la lista de canales; no se examinó ninguno."
+		return PurgeResult{ChannelListUnavailable: true}
 	}
-	const limit = 100
-	var scanned, unread, examined, matched, deleted int
+	var p PurgeResult
 	for _, channel := range channels {
 		if channel == nil || channel.Type != discordgo.ChannelTypeGuildText {
 			continue
 		}
-		messages, err := s.ChannelMessages(channel.ID, limit, "", "", "")
+		messages, err := s.ChannelMessages(channel.ID, purgeReadLimit, "", "", "")
 		if err != nil {
-			unread++
+			p.ChannelsUnchecked++
 			continue
 		}
-		scanned++
-		examined += len(messages)
+		p.ChannelsExamined++
+		p.MessagesExamined += len(messages)
 		var ids []string
 		for _, item := range messages {
 			if item != nil && item.Author != nil && item.Author.ID == userID {
 				ids = append(ids, item.ID)
 			}
 		}
-		matched += len(ids)
+		p.MemberMessages += len(ids)
 		if len(ids) > 1 && s.ChannelMessagesBulkDelete(channel.ID, ids) == nil {
-			deleted += len(ids)
+			p.DeletesConfirmed += len(ids)
 			continue
 		}
 		for _, id := range ids {
 			if s.ChannelMessageDelete(channel.ID, id) == nil {
-				deleted++
+				p.DeletesConfirmed++
+			} else {
+				p.DeletesUnconfirmed++
 			}
 		}
 	}
+	return p
+}
+
+func (p PurgeResult) Summary() string {
+	if p.ChannelListUnavailable {
+		return "Purga incompleta. No se pudo obtener la lista de canales; no se examinó ninguno."
+	}
 	status := "Purga completada"
-	if unread > 0 || deleted != matched {
+	if p.ChannelsUnchecked > 0 || p.DeletesUnconfirmed > 0 {
 		status = "Purga incompleta"
 	}
-	return fmt.Sprintf("%s. Canales de texto examinados: %d; sin comprobar: %d. Mensajes examinados: %d (hasta %d por canal); del miembro: %d. Borrados confirmados: %d; sin confirmar: %d.", status, scanned, unread, examined, limit, matched, deleted, matched-deleted)
+	return fmt.Sprintf("%s. Canales de texto examinados: %d; sin comprobar: %d. Mensajes examinados: %d (hasta %d por canal); del miembro: %d. Borrados confirmados: %d; sin confirmar: %d.", status, p.ChannelsExamined, p.ChannelsUnchecked, p.MessagesExamined, purgeReadLimit, p.MemberMessages, p.DeletesConfirmed, p.DeletesUnconfirmed)
 }

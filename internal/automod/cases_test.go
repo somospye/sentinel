@@ -1,12 +1,26 @@
 package automod
 
 import (
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/bwmarrin/discordgo"
 )
+
+func TestReopenLegacyCaseWithoutPurge(t *testing.T) {
+	dir := t.TempDir()
+	const legacy = `{"1":{"id":"1","guild_id":"2","user_id":"3","status":"closed","result":"Purga incompleta"}}`
+	if err := os.WriteFile(filepath.Join(dir, "2.json"), []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewCaseStore(dir).Get("2", "1")
+	if err != nil || c.Result != "Purga incompleta" || c.Purge != nil {
+		t.Fatalf("legacy case: %+v, error: %v", c, err)
+	}
+}
 
 func TestCaseIsolationAndPersistence(t *testing.T) {
 	dir := t.TempDir()
@@ -39,7 +53,7 @@ func TestCaseClaimOnlyOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if s.transition("2", "1", "pending", "executing", "4", "claimed") == nil {
+			if s.transition("2", "1", "pending", "executing", "4", ActionResult{Summary: "claimed"}) == nil {
 				mu.Lock()
 				success++
 				mu.Unlock()
@@ -50,7 +64,7 @@ func TestCaseClaimOnlyOnce(t *testing.T) {
 	if success != 1 {
 		t.Fatalf("claims: %d", success)
 	}
-	if err := NewCaseStore(s.dir).transition("2", "1", "pending", "executing", "4", ""); err == nil {
+	if err := NewCaseStore(s.dir).transition("2", "1", "pending", "executing", "4", ActionResult{}); err == nil {
 		t.Fatal("claim repeated after restart")
 	}
 }
