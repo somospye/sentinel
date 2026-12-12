@@ -62,15 +62,33 @@ func reviewSession(t *testing.T, reply *discordgo.Message, kicks *int) *discordg
 	return s
 }
 
-func TestPendingCasesOpenOldestFromNextPage(t *testing.T) {
+func TestPendingCasesOpenOldestFromNextPage(t *testing.T) { checkCasePages(t, "pendientes") }
+func TestUserCasesOpenOldestFromNextPage(t *testing.T)    { checkCasePages(t, "usuario") }
+
+func checkCasePages(t *testing.T, command string) {
+	t.Helper()
 	m := reviewManager(t)
 	var reply discordgo.Message
 	var kicks int
 	s := reviewSession(t, &reply, &kicks)
-	for n := 1; n <= 21; n++ {
-		m.HandleScam(s, &discordgo.Message{ID: strconv.Itoa(n), GuildID: "100", Author: &discordgo.User{ID: "4"}}, "scam", "", nil)
+	option := &discordgo.ApplicationCommandInteractionDataOption{Name: command}
+	if command == "usuario" {
+		option.Options = []*discordgo.ApplicationCommandInteractionDataOption{{Name: "usuario", Type: discordgo.ApplicationCommandOptionUser, Value: "4"}}
+		if err := m.UpdateConfig("200", func(c *automod.Config) { c.ReviewImages = true }); err != nil {
+			t.Fatal(err)
+		}
 	}
-	i := &discordgo.Interaction{ID: "1", AppID: "2", Token: "token", GuildID: "100", Member: &discordgo.Member{User: &discordgo.User{ID: "3"}}, Type: discordgo.InteractionApplicationCommand, Data: discordgo.ApplicationCommandInteractionData{Name: "casos", Options: []*discordgo.ApplicationCommandInteractionDataOption{{Name: "pendientes"}}}}
+	add := func(id int, guild, user string) {
+		m.HandleScam(s, &discordgo.Message{ID: strconv.Itoa(id), GuildID: guild, Author: &discordgo.User{ID: user}}, "scam", "", nil)
+	}
+	for n := 1; n <= 21; n++ {
+		add(n, "100", "4")
+		if command == "usuario" && n%5 == 0 {
+			add(100+n, "100", "5")
+			add(200+n, "200", "4")
+		}
+	}
+	i := &discordgo.Interaction{ID: "1", AppID: "2", Token: "token", GuildID: "100", Member: &discordgo.Member{User: &discordgo.User{ID: "3"}}, Type: discordgo.InteractionApplicationCommand, Data: discordgo.ApplicationCommandInteractionData{Name: "casos", Options: []*discordgo.ApplicationCommandInteractionDataOption{option}}}
 	open := func() { handleCases(s, &discordgo.InteractionCreate{Interaction: i}, m) }
 	open()
 	if len(reply.Components) != 2 {
@@ -79,6 +97,11 @@ func TestPendingCasesOpenOldestFromNextPage(t *testing.T) {
 	menu := reply.Components[0].(*discordgo.ActionsRow).Components[0].(*discordgo.SelectMenu)
 	if len(menu.Options) != 20 {
 		t.Fatalf("first page has %d options", len(menu.Options))
+	}
+	for n, opt := range menu.Options {
+		if opt.Value != strconv.Itoa(21-n) {
+			t.Fatalf("option %d: unexpected case %s", n, opt.Value)
+		}
 	}
 	var next string
 	for _, component := range reply.Components[1].(*discordgo.ActionsRow).Components {

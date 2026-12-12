@@ -122,16 +122,19 @@ func handleCases(s *discordgo.Session, i *discordgo.InteractionCreate, m *automo
 	var action, id, user string
 	page := 0
 	if i.Type == discordgo.InteractionMessageComponent {
-		parts := strings.Split(i.MessageComponentData().CustomID, ":")
+		parts := strings.SplitN(i.MessageComponentData().CustomID, ":", 3)
 		if len(parts) != 3 || parts[0] != "case" {
 			return
 		}
 		action, id = parts[1], parts[2]
-		if action == "pendientes" {
+		if action == "usuario" {
+			user, id, _ = strings.Cut(id, ":")
+		}
+		if action == "pendientes" || action == "usuario" {
 			var err error
 			page, err = strconv.Atoi(id)
 			if err != nil || page < 0 {
-				caseReply(s, i, "Página no válida. Abre `/casos pendientes` de nuevo.", nil)
+				caseReply(s, i, "Página no válida. Vuelve a abrir la lista de casos.", nil)
 				return
 			}
 		}
@@ -156,6 +159,14 @@ func handleCases(s *discordgo.Session, i *discordgo.InteractionCreate, m *automo
 		return
 	}
 	if action == "pendientes" || action == "usuario" {
+		prefix, title := "case:pendientes:", "Pendientes"
+		if action == "usuario" {
+			if user == "" {
+				caseReply(s, i, "Elige un miembro con `/casos usuario`.", nil)
+				return
+			}
+			prefix, title = "case:usuario:"+user+":", "Historial de `"+user+"`"
+		}
 		list, err := m.ListCases(i.GuildID, user, action == "pendientes")
 		if err != nil {
 			caseReply(s, i, "Error leyendo casos: "+err.Error(), nil)
@@ -165,8 +176,8 @@ func handleCases(s *discordgo.Session, i *discordgo.InteractionCreate, m *automo
 		last := max(0, len(list)-1) / pageSize
 		page = min(page, last) // La cola puede reducirse mientras se revisa.
 		var lines []string
-		if last > 0 && action == "pendientes" {
-			lines = append(lines, fmt.Sprintf("Pendientes · Página %d de %d", page+1, last+1))
+		if last > 0 {
+			lines = append(lines, fmt.Sprintf("%s · Página %d de %d", title, page+1, last+1))
 		}
 		start := page * pageSize
 		var options []discordgo.SelectMenuOption
@@ -182,14 +193,10 @@ func handleCases(s *discordgo.Session, i *discordgo.InteractionCreate, m *automo
 			rows = []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{CustomID: "case:choose:list", Placeholder: "Ver caso", Options: options, MaxValues: 1}}}}
 		}
 		if last > 0 {
-			if action == "pendientes" {
-				rows = append(rows, discordgo.ActionsRow{Components: []discordgo.MessageComponent{
-					discordgo.Button{Label: "Anterior", CustomID: "case:pendientes:" + strconv.Itoa(page-1), Style: discordgo.SecondaryButton, Disabled: page == 0},
-					discordgo.Button{Label: "Siguiente", CustomID: "case:pendientes:" + strconv.Itoa(page+1), Style: discordgo.SecondaryButton, Disabled: page == last},
-				}})
-			} else {
-				lines = append(lines, "Se muestran los 20 más recientes.")
-			}
+			rows = append(rows, discordgo.ActionsRow{Components: []discordgo.MessageComponent{
+				discordgo.Button{Label: "Anterior", CustomID: prefix + strconv.Itoa(page-1), Style: discordgo.SecondaryButton, Disabled: page == 0},
+				discordgo.Button{Label: "Siguiente", CustomID: prefix + strconv.Itoa(page+1), Style: discordgo.SecondaryButton, Disabled: page == last},
+			}})
 		}
 		caseReply(s, i, strings.Join(lines, "\n"), rows)
 		return
