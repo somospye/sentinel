@@ -70,6 +70,35 @@ func TestFrequencyIsPerGuildAndEmptyTextIsNotARepeat(t *testing.T) {
 		t.Fatal("five posts still trigger rate limit")
 	}
 }
+func TestSpamEditIsModeratedOnceWithoutCountingAnotherPost(t *testing.T) {
+	m := &Manager{
+		SpamFilters: SpamFilterList, cases: NewCaseStore(t.TempDir()),
+		messageHistory: make(map[string][]messageEntry), LastActivity: make(map[string]time.Time),
+	}
+	s := &actionSession{}
+	original := discordgo.Message{ID: "1", GuildID: "2", ChannelID: "3", Author: &discordgo.User{ID: "4"}, Content: "hola"}
+	m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: &original})
+	if s.deletes != 0 || len(m.messageHistory["2:4"]) != 1 {
+		t.Fatalf("innocuous post: deletes=%d posts=%d", s.deletes, len(m.messageHistory["2:4"]))
+	}
+
+	edited := original
+	edited.Content += " https://example.click"
+	at := time.Unix(100, 0).UTC()
+	edited.EditedTimestamp = &at
+	update := &discordgo.MessageUpdate{Message: &edited}
+	for delivery := 1; delivery <= 2; delivery++ {
+		m.AnalyzeMessageEdit(s, update)
+		cases, err := m.ListCases(original.GuildID, "", false)
+		if err != nil || len(cases) != 1 || cases[0].ID != original.ID || cases[0].Reason != "Spam Filter" {
+			t.Fatalf("edit delivery %d: cases=%+v err=%v", delivery, cases, err)
+		}
+		if posts := len(m.messageHistory["2:4"]); posts != 1 || s.deletes != 1 {
+			t.Fatalf("edit delivery %d: posts=%d deletes=%d; want one each", delivery, posts, s.deletes)
+		}
+	}
+}
+
 func TestDuplicateCreateAndPartialEdit(t *testing.T) {
 	m := &Manager{messageHistory: make(map[string][]messageEntry), LastActivity: make(map[string]time.Time)}
 	msg := &discordgo.Message{ID: "1", GuildID: "a", Author: &discordgo.User{ID: "u"}, Content: "hola"}
