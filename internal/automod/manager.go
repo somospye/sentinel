@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image/jpeg"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -17,6 +18,11 @@ import (
 )
 
 const ScamImageReason = "Imagen Scam"
+
+// En una edición Discord permite agregar adjuntos a un mensaje ya enviado
+// (ej: mandar "hey" y después editar subiendo las 4 imágenes del scam).
+// Analizamos las ediciones desde 3 imágenes ("más de 2").
+const minEditedImageAttachments = 3
 
 type BotSession interface {
 	GuildMemberDelete(guildID, userID string, options ...discordgo.RequestOption) error
@@ -137,7 +143,7 @@ func (m *Manager) IsNSFWEnabled(guildID string) bool {
 }
 
 func (m *Manager) AnalyzeMessageEdit(s BotSession, msg *discordgo.MessageUpdate) {
-	if msg.Author.Bot {
+	if msg.Author == nil || msg.Author.Bot {
 		return
 	}
 
@@ -146,34 +152,40 @@ func (m *Manager) AnalyzeMessageEdit(s BotSession, msg *discordgo.MessageUpdate)
 	}
 
 	content := msg.Content
-	if content == "" {
+	if content != "" {
+		for _, filter := range m.SpamFilters {
+			match, _ := filter.Filter.FindStringMatch(content)
+			if match != nil {
+				detail := fmt.Sprintf("Match: `%s`\nRegex: `%s`\n[Mensaje editado]", match.String(), filter.Filter.String())
+				if filter.WarnMessage != "" {
+					detail = filter.WarnMessage + "\n" + detail
+				}
+				muteDur := time.Duration(0)
+				if filter.Mute {
+					muteDur = 7 * 24 * time.Hour
+				}
+				m.TakeAction(s, msg.Message, "Spam Filter (Edición)", detail, muteDur, nil)
+				return
+			}
+		}
+
+		for _, filter := range m.ScamFilters {
+			match, _ := filter.FindStringMatch(content)
+			if match != nil {
+				detail := fmt.Sprintf("Posible estafa detectada en el texto.\nMatch: `%s`\nRegex: `%s`\n[Mensaje editado]", match.String(), filter.String())
+				m.TakeAction(s, msg.Message, "Scam Phrase Filter (Edición)", detail, 0, nil)
+				return
+			}
+		}
+	}
+
+	// El texto puede estar vacío o ser inocente ("hey"): lo importante son los
+	// adjuntos que se agregaron al editar.
+	if countImageAttachments(msg.Attachments) < minEditedImageAttachments {
 		return
 	}
 
-	for _, filter := range m.SpamFilters {
-		match, _ := filter.Filter.FindStringMatch(content)
-		if match != nil {
-			detail := fmt.Sprintf("Match: `%s`\nRegex: `%s`\n[Mensaje editado]", match.String(), filter.Filter.String())
-			if filter.WarnMessage != "" {
-				detail = filter.WarnMessage + "\n" + detail
-			}
-			muteDur := time.Duration(0)
-			if filter.Mute {
-				muteDur = 7 * 24 * time.Hour
-			}
-			m.TakeAction(s, msg.Message, "Spam Filter (Edición)", detail, muteDur, nil)
-			return
-		}
-	}
-
-	for _, filter := range m.ScamFilters {
-		match, _ := filter.FindStringMatch(content)
-		if match != nil {
-			detail := fmt.Sprintf("Posible estafa detectada en el texto.\nMatch: `%s`\nRegex: `%s`\n[Mensaje editado]", match.String(), filter.String())
-			m.TakeAction(s, msg.Message, "Scam Phrase Filter (Edición)", detail, 0, nil)
-			return
-		}
-	}
+	m.analyzeImages(s, msg.Message, msg.Attachments, "[Mensaje editado]")
 }
 
 func (m *Manager) AnalyzeMessage(s BotSession, msg *discordgo.MessageCreate) {
@@ -221,20 +233,8 @@ func (m *Manager) AnalyzeMessage(s BotSession, msg *discordgo.MessageCreate) {
 		return
 	}
 
-	// Detectar imágenes con nombres secuenciales (1.ext, 2.ext, 3.ext...)
-	if isSequentialScamNaming(msg.Attachments) {
-		m.KickAndPurge(s, msg.Message, "Imágenes Secuenciales Scam",
-			"Imágenes nombradas secuencialmente detectadas (patrón de scam).", nil)
-		return
-	}
-
 	// Solo analiza imágenes si hay 2 o más, a menos que sea un usuario nuevo/inactivo
-	imgCount := 0
-	for _, att := range msg.Attachments {
-		if strings.HasPrefix(att.ContentType, "image/") {
-			imgCount++
-		}
-	}
+	imgCount := countImageAttachments(msg.Attachments)
 
 	isNewOrInactive := false
 	m.mu.RLock()
@@ -257,66 +257,102 @@ func (m *Manager) AnalyzeMessage(s BotSession, msg *discordgo.MessageCreate) {
 	shouldAnalyze := (isNewOrInactive && imgCount >= 1) || imgCount >= 2
 
 	if shouldAnalyze {
-		go func() {
-			var once sync.Once
-			for _, att := range msg.Attachments {
-				if !strings.HasPrefix(att.ContentType, "image/") {
-					continue
-				}
-
-				go func(attachment *discordgo.MessageAttachment) {
-					img, err := DownloadImage(attachment.URL)
-					if err == nil {
-						start := time.Now()
-						var mStart, mEnd runtime.MemStats
-						runtime.ReadMemStats(&mStart)
-
-						match, name, score, crop := m.Scanner.Compare(img)
-
-						elapsed := time.Since(start)
-
-						runtime.ReadMemStats(&mEnd)
-
-						memUsedKB := int64(mEnd.HeapInuse-mStart.HeapInuse) / 1024
-						if memUsedKB < 0 {
-							memUsedKB = 0
-						}
-
-						if match {
-							once.Do(func() {
-								detail := fmt.Sprintf("Imagen detectada: %s\nScore: %.3f\nTiempo: %s\nMemoria: %s",
-									name, score, elapsed, formatMemory(float64(memUsedKB)))
-								m.KickAndPurge(s, msg.Message, ScamImageReason, detail, crop)
-							})
-							return
-						}
-					}
-
-					if m.IsNSFWEnabled(msg.GuildID) && m.NSFW != nil && img != nil {
-						isNSFW, score, err := m.NSFW.Classify(img)
-						if err != nil {
-							fmt.Printf("Error clasificando imagen NSFW: %v\n", err)
-						} else if isNSFW {
-							detail := fmt.Sprintf("Imagen NSFW detectada.\nScore: %.3f", score)
-							var crop []byte
-							var buf bytes.Buffer
-							evidence := pixelate(centerCrop(img), 8)
-							jpeg.Encode(&buf, evidence, &jpeg.Options{Quality: 60})
-							crop = buf.Bytes()
-							once.Do(func() {
-								m.TakeAction(s, msg.Message, "Contenido NSFW", detail, 7*24*time.Hour, crop)
-							})
-						}
-					}
-				}(att)
-			}
-		}()
+		m.analyzeImages(s, msg.Message, msg.Attachments, "")
 	}
 
 	m.mu.Lock()
 	m.LastActivity[msg.Author.ID] = time.Now()
 	m.mu.Unlock()
 	go m.SaveActivity()
+}
+
+// analyzeImages escanea los adjuntos de imagen de un mensaje en segundo plano.
+// context agrega información extra al detalle del log (ej: "[Mensaje editado]").
+func (m *Manager) analyzeImages(s BotSession, msg *discordgo.Message, attachments []*discordgo.MessageAttachment, context string) {
+	go func() {
+		var once sync.Once
+		for _, att := range attachments {
+			if !isImageAttachment(att) {
+				continue
+			}
+
+			go func(attachment *discordgo.MessageAttachment) {
+				img, err := DownloadImage(attachment.URL)
+				if err == nil {
+					start := time.Now()
+					var mStart, mEnd runtime.MemStats
+					runtime.ReadMemStats(&mStart)
+
+					match, name, score, crop := m.Scanner.Compare(img)
+
+					elapsed := time.Since(start)
+
+					runtime.ReadMemStats(&mEnd)
+
+					memUsedKB := int64(mEnd.HeapInuse-mStart.HeapInuse) / 1024
+					if memUsedKB < 0 {
+						memUsedKB = 0
+					}
+
+					if match {
+						once.Do(func() {
+							detail := fmt.Sprintf("Imagen detectada: %s\nScore: %.3f\nTiempo: %s\nMemoria: %s",
+								name, score, elapsed, formatMemory(float64(memUsedKB)))
+							if context != "" {
+								detail += "\n" + context
+							}
+							m.KickAndPurge(s, msg, ScamImageReason, detail, crop)
+						})
+						return
+					}
+				}
+
+				if m.IsNSFWEnabled(msg.GuildID) && m.NSFW != nil && img != nil {
+					isNSFW, score, err := m.NSFW.Classify(img)
+					if err != nil {
+						fmt.Printf("Error clasificando imagen NSFW: %v\n", err)
+					} else if isNSFW {
+						detail := fmt.Sprintf("Imagen NSFW detectada.\nScore: %.3f", score)
+						if context != "" {
+							detail += "\n" + context
+						}
+						var crop []byte
+						var buf bytes.Buffer
+						evidence := pixelate(centerCrop(img), 8)
+						jpeg.Encode(&buf, evidence, &jpeg.Options{Quality: 60})
+						crop = buf.Bytes()
+						once.Do(func() {
+							m.TakeAction(s, msg, "Contenido NSFW", detail, 7*24*time.Hour, crop)
+						})
+					}
+				}
+			}(att)
+		}
+	}()
+}
+
+func countImageAttachments(attachments []*discordgo.MessageAttachment) int {
+	count := 0
+	for _, att := range attachments {
+		if isImageAttachment(att) {
+			count++
+		}
+	}
+	return count
+}
+
+func isImageAttachment(att *discordgo.MessageAttachment) bool {
+	if strings.HasPrefix(att.ContentType, "image/") {
+		return true
+	}
+
+	// Algunos payloads (incluidas ediciones) pueden no traer ContentType.
+	switch strings.ToLower(filepath.Ext(att.Filename)) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp":
+		return true
+	}
+
+	return false
 }
 
 func formatMemory(b float64) string {
@@ -591,42 +627,4 @@ func (m *Manager) LoadActivity() {
 	if err != nil {
 		fmt.Printf("Error deserializando actividad: %v\n", err)
 	}
-}
-
-func isSequentialScamNaming(attachments []*discordgo.MessageAttachment) bool {
-	imgNames := make([]string, 0)
-	for _, att := range attachments {
-		if strings.HasPrefix(att.ContentType, "image/") {
-			imgNames = append(imgNames, att.Filename)
-		}
-	}
-
-	if len(imgNames) < 3 {
-		return false
-	}
-
-	for i := 0; i < len(imgNames); i++ {
-		name := imgNames[i]
-		extIdx := strings.LastIndex(name, ".")
-		if extIdx <= 0 {
-			return false
-		}
-		prefix := name[:extIdx]
-		if _, err := fmt.Sscanf(prefix, "%d", new(int)); err != nil {
-			return false
-		}
-		for j := i + 1; j < len(imgNames); j++ {
-			other := imgNames[j]
-			otherExtIdx := strings.LastIndex(other, ".")
-			if otherExtIdx <= 0 {
-				return false
-			}
-			otherPrefix := other[:otherExtIdx]
-			if _, err := fmt.Sscanf(otherPrefix, "%d", new(int)); err != nil {
-				return false
-			}
-		}
-	}
-
-	return true
 }
