@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -12,18 +13,22 @@ import (
 	"sentinel/internal/automod"
 )
 
-func TestConfirmCaseDeniesUnknownTargetRole(t *testing.T) {
+func reviewManager(t *testing.T) *automod.Manager {
+	t.Helper()
 	m := automod.NewManager(filepath.Join(t.TempDir(), "config.json"))
 	t.Cleanup(m.CloseImages)
 	if err := m.UpdateConfig("100", func(c *automod.Config) { c.ReviewImages = true }); err != nil {
 		t.Fatal(err)
 	}
+	return m
+}
+
+func reviewSession(t *testing.T, reply *discordgo.Message, kicks *int) *discordgo.Session {
+	t.Helper()
 	s, err := discordgo.New("")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var kicks int
-	var reply discordgo.WebhookEdit
 	s.Client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
 		switch call := r.Method + " " + strings.TrimPrefix(r.URL.Path, "/api/v"+discordgo.APIVersion); call {
@@ -41,10 +46,11 @@ func TestConfirmCaseDeniesUnknownTargetRole(t *testing.T) {
 			// The known role is below the moderator, but role 31 has no known position.
 			w.WriteString(`{"roles":["30","31"]}`)
 		case "DELETE /guilds/100/members/4":
-			kicks++
+			(*kicks)++
 			w.WriteHeader(http.StatusNoContent)
 		case "PATCH /webhooks/2/token/messages/@original":
-			if err := json.NewDecoder(r.Body).Decode(&reply); err != nil {
+			*reply = discordgo.Message{}
+			if err := json.NewDecoder(r.Body).Decode(reply); err != nil {
 				t.Fatal(err)
 			}
 			w.WriteString(`{}`)
@@ -53,6 +59,55 @@ func TestConfirmCaseDeniesUnknownTargetRole(t *testing.T) {
 		}
 		return w.Result(), nil
 	})
+	return s
+}
+
+func TestPendingCasesOpenOldestFromNextPage(t *testing.T) {
+	m := reviewManager(t)
+	var reply discordgo.Message
+	var kicks int
+	s := reviewSession(t, &reply, &kicks)
+	for n := 1; n <= 21; n++ {
+		m.HandleScam(s, &discordgo.Message{ID: strconv.Itoa(n), GuildID: "100", Author: &discordgo.User{ID: "4"}}, "scam", "", nil)
+	}
+	i := &discordgo.Interaction{ID: "1", AppID: "2", Token: "token", GuildID: "100", Member: &discordgo.Member{User: &discordgo.User{ID: "3"}}, Type: discordgo.InteractionApplicationCommand, Data: discordgo.ApplicationCommandInteractionData{Name: "casos", Options: []*discordgo.ApplicationCommandInteractionDataOption{{Name: "pendientes"}}}}
+	open := func() { handleCases(s, &discordgo.InteractionCreate{Interaction: i}, m) }
+	open()
+	if len(reply.Components) != 2 {
+		t.Fatalf("first page lacks navigation: %s", reply.Content)
+	}
+	menu := reply.Components[0].(*discordgo.ActionsRow).Components[0].(*discordgo.SelectMenu)
+	if len(menu.Options) != 20 {
+		t.Fatalf("first page has %d options", len(menu.Options))
+	}
+	var next string
+	for _, component := range reply.Components[1].(*discordgo.ActionsRow).Components {
+		if b := component.(*discordgo.Button); b.Label == "Siguiente" && !b.Disabled {
+			next = b.CustomID
+		}
+	}
+	if next == "" {
+		t.Fatal("no next page button")
+	}
+	i.Type = discordgo.InteractionMessageComponent
+	i.Data = discordgo.MessageComponentInteractionData{CustomID: next}
+	open()
+	menu = reply.Components[0].(*discordgo.ActionsRow).Components[0].(*discordgo.SelectMenu)
+	if menu.Placeholder != "Ver caso" || len(menu.Options) != 1 || menu.Options[0].Value != "1" {
+		t.Fatalf("oldest case missing: %+v", menu)
+	}
+	i.Data = discordgo.MessageComponentInteractionData{CustomID: menu.CustomID, Values: []string{menu.Options[0].Value}}
+	open()
+	if !strings.Contains(reply.Content, "Caso `1`\n") || !strings.Contains(reply.Content, "Estado: Pendiente") || kicks != 0 {
+		t.Fatalf("unexpected detail: %s (kicks=%d)", reply.Content, kicks)
+	}
+}
+
+func TestConfirmCaseDeniesUnknownTargetRole(t *testing.T) {
+	m := reviewManager(t)
+	var reply discordgo.Message
+	var kicks int
+	s := reviewSession(t, &reply, &kicks)
 	m.HandleScam(s, &discordgo.Message{ID: "5", GuildID: "100", ChannelID: "6", Author: &discordgo.User{ID: "4"}}, "scam", "", nil)
 	handleCases(s, &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
 		ID: "1", AppID: "2", Token: "token", GuildID: "100", Member: &discordgo.Member{User: &discordgo.User{ID: "3"}},
@@ -65,7 +120,7 @@ func TestConfirmCaseDeniesUnknownTargetRole(t *testing.T) {
 	if err != nil || c.Status != "pending" || c.Reviewer != "" {
 		t.Errorf("status=%q reviewer=%q err=%v; want pending without reviewer", c.Status, c.Reviewer, err)
 	}
-	if reply.Content == nil || !strings.Contains(*reply.Content, "no se pudo verificar la jerarquía") {
+	if !strings.Contains(reply.Content, "no se pudo verificar la jerarquía") {
 		t.Errorf("expected an explanation of the unverified hierarchy, got %+v", reply)
 	}
 }

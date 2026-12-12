@@ -5,6 +5,7 @@ import (
 	"github.com/bwmarrin/discordgo"
 	"log"
 	"sentinel/internal/automod"
+	"strconv"
 	"strings"
 )
 
@@ -119,12 +120,21 @@ func handleCases(s *discordgo.Session, i *discordgo.InteractionCreate, m *automo
 		return
 	}
 	var action, id, user string
+	page := 0
 	if i.Type == discordgo.InteractionMessageComponent {
 		parts := strings.Split(i.MessageComponentData().CustomID, ":")
 		if len(parts) != 3 || parts[0] != "case" {
 			return
 		}
 		action, id = parts[1], parts[2]
+		if action == "pendientes" {
+			var err error
+			page, err = strconv.Atoi(id)
+			if err != nil || page < 0 {
+				caseReply(s, i, "Página no válida. Abre `/casos pendientes` de nuevo.", nil)
+				return
+			}
+		}
 		if action == "choose" && len(i.MessageComponentData().Values) == 1 {
 			action, id = "view", i.MessageComponentData().Values[0]
 		}
@@ -151,13 +161,16 @@ func handleCases(s *discordgo.Session, i *discordgo.InteractionCreate, m *automo
 			caseReply(s, i, "Error leyendo casos: "+err.Error(), nil)
 			return
 		}
+		const pageSize = 20
+		last := max(0, len(list)-1) / pageSize
+		page = min(page, last) // La cola puede reducirse mientras se revisa.
 		var lines []string
+		if last > 0 && action == "pendientes" {
+			lines = append(lines, fmt.Sprintf("Pendientes · Página %d de %d", page+1, last+1))
+		}
+		start := page * pageSize
 		var options []discordgo.SelectMenuOption
-		for n, c := range list {
-			if n >= 20 {
-				lines = append(lines, "Se muestran los 20 más recientes.")
-				break
-			}
+		for _, c := range list[start:min(start+pageSize, len(list))] {
 			options = append(options, discordgo.SelectMenuOption{Label: "Caso " + c.ID, Value: c.ID, Description: c.Reason})
 			lines = append(lines, fmt.Sprintf("`%s` · `%s` · %s", c.ID, c.UserID, caseStatus[c.Status]))
 		}
@@ -167,6 +180,16 @@ func handleCases(s *discordgo.Session, i *discordgo.InteractionCreate, m *automo
 		var rows []discordgo.MessageComponent
 		if len(options) > 0 {
 			rows = []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{CustomID: "case:choose:list", Placeholder: "Ver caso", Options: options, MaxValues: 1}}}}
+		}
+		if last > 0 {
+			if action == "pendientes" {
+				rows = append(rows, discordgo.ActionsRow{Components: []discordgo.MessageComponent{
+					discordgo.Button{Label: "Anterior", CustomID: "case:pendientes:" + strconv.Itoa(page-1), Style: discordgo.SecondaryButton, Disabled: page == 0},
+					discordgo.Button{Label: "Siguiente", CustomID: "case:pendientes:" + strconv.Itoa(page+1), Style: discordgo.SecondaryButton, Disabled: page == last},
+				}})
+			} else {
+				lines = append(lines, "Se muestran los 20 más recientes.")
+			}
 		}
 		caseReply(s, i, strings.Join(lines, "\n"), rows)
 		return

@@ -127,7 +127,12 @@ func (cs *CaseStore) List(guild, user string, pending bool) ([]Case, error) {
 		}
 		return false, nil
 	})
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].ID > out[j].ID
+		}
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
 	return out, err
 }
 func (cs *CaseStore) transition(guild, id, from, to, reviewer, result string) error {
