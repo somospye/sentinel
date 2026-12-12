@@ -55,6 +55,40 @@ func (c *fixtureClassifier) Classify(img image.Image) (bool, float32, error) {
 }
 func (*fixtureClassifier) Close() {}
 
+func TestMissingNSFWModelWarnsWithoutDisablingTextModeration(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// A one-pixel PNG decodes successfully and does not match fixtureScanner.
+		if err := png.Encode(w, image.NewGray(image.Rect(0, 0, 1, 1))); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	m := &Manager{
+		GuildConfig: map[string]*Config{"2": {NSFWDetection: true, LogChannelID: "staff"}},
+		Scanner:     fixtureScanner{}, SpamFilters: SpamFilterList,
+		messageHistory: make(map[string][]messageEntry), LastActivity: make(map[string]time.Time),
+	}
+	s := &actionSession{}
+	user := &discordgo.User{ID: "4"}
+	m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: &discordgo.Message{
+		ID: "1", GuildID: "2", ChannelID: "3", Author: user,
+		Attachments: []*discordgo.MessageAttachment{{ContentType: "image/png", URL: server.URL}},
+	}})
+	m.imageJobs.active.Wait()
+	if s.sends != 1 || s.noticeChannel != "staff" || s.notice == nil || !strings.Contains(s.notice.Content, "Imagen no analizada: modelo NSFW no disponible") {
+		t.Fatalf("expected one missing-model notice in staff, got sends=%d channel=%q notice=%+v", s.sends, s.noticeChannel, s.notice)
+	}
+	if s.deletes != 0 || s.timeouts != 0 || s.kicks != 0 {
+		t.Fatalf("image triggered sanctions: deletes=%d timeouts=%d kicks=%d", s.deletes, s.timeouts, s.kicks)
+	}
+	m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: &discordgo.Message{
+		ID: "5", GuildID: "2", ChannelID: "3", Author: user, Content: "https://example.click",
+	}})
+	if s.deletes != 1 || s.timeouts != 0 || s.kicks != 0 {
+		t.Fatalf("expected spam link deletion only, got deletes=%d timeouts=%d kicks=%d", s.deletes, s.timeouts, s.kicks)
+	}
+}
+
 func TestScamReviewPrecedesNSFW(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		width := 1
