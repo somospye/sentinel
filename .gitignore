@@ -22,6 +22,12 @@ profile.cov
 go.work
 go.work.sum
 
+/data/
+/config.json
+/config_activity.json
+/cases/
+/references/
+
 # env file
 .env
 

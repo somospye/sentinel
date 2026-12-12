@@ -4,7 +4,10 @@ services:
     container_name: sentinel
     env_file:
       - .env
+    environment:
+      SENTINEL_DATA_DIR: /app/data
     volumes:
-      - ./assets/scam:/app/assets/scam
+      - ./data:/app/data
+      - ./assets/scam:/app/assets/scam:ro
       - ./models:/app/models
       - ./runtime:/app/runtime

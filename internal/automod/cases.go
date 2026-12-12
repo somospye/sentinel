@@ -1,0 +1,225 @@
+package automod
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+
+	"sync"
+	"time"
+
+	"github.com/bwmarrin/discordgo"
+)
+
+// Case contains metadata only; message content, detail and evidence are never stored.
+type Case struct {
+	ChannelID string    `json:"channel_id,omitempty"`
+	ID        string    `json:"id"`
+	GuildID   string    `json:"guild_id"`
+	UserID    string    `json:"user_id"`
+	Reason    string    `json:"reason"`
+	Result    string    `json:"result"`
+	Status    string    `json:"status"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Reviewer  string    `json:"reviewer,omitempty"`
+}
+type CaseStore struct {
+	dir string
+	mu  sync.Mutex
+}
+
+func NewCaseStore(dir string) *CaseStore { return &CaseStore{dir: dir} }
+func validID(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return len(s) <= 20
+}
+
+// transact uses a fail-closed cross-process lock. An orphan lock requires operator recovery.
+func (cs *CaseStore) transact(guild string, fn func(map[string]Case) (bool, error)) error {
+	if cs == nil || !validID(guild) {
+		return errors.New("invalid guild or unavailable case store")
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if err := os.MkdirAll(cs.dir, 0700); err != nil {
+		return err
+	}
+	lock := filepath.Join(cs.dir, guild+".lock")
+	f, err := os.OpenFile(lock, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return fmt.Errorf("case store locked: %w", err)
+	}
+	f.Close()
+	defer os.Remove(lock)
+	path := filepath.Join(cs.dir, guild+".json")
+	cases := map[string]Case{}
+	b, err := os.ReadFile(path)
+	if err == nil {
+		if err = json.Unmarshal(b, &cases); err != nil {
+			return err
+		}
+		if cases == nil {
+			return errors.New("invalid case data")
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	changed, err := fn(cases)
+	if err != nil {
+		return err
+	}
+	if !changed {
+		return nil
+	}
+	// Retain unresolved cases indefinitely; prune completed cases after 90 days.
+	cutoff := time.Now().Add(-90 * 24 * time.Hour)
+	for id, c := range cases {
+		if c.Status != "pending" && c.Status != "executing" && c.UpdatedAt.Before(cutoff) {
+			delete(cases, id)
+		}
+	}
+	return writeJSON(path, cases)
+}
+func (cs *CaseStore) create(c Case) error {
+	return cs.transact(c.GuildID, func(all map[string]Case) (bool, error) {
+		if !validID(c.ID) || !validID(c.UserID) {
+			return false, errors.New("invalid case ID or user ID")
+		}
+		if _, ok := all[c.ID]; ok {
+			return false, errors.New("caso ya registrado")
+		}
+		c.CreatedAt = time.Now().UTC()
+		c.UpdatedAt = c.CreatedAt
+		all[c.ID] = c
+		return true, nil
+	})
+}
+func (cs *CaseStore) Get(guild, id string) (Case, error) {
+	var out Case
+	err := cs.transact(guild, func(all map[string]Case) (bool, error) {
+		var ok bool
+		out, ok = all[id]
+		if !ok {
+			return false, errors.New("case not found")
+		}
+		return false, nil
+	})
+	return out, err
+}
+func (cs *CaseStore) List(guild, user string, pending bool) ([]Case, error) {
+	var out []Case
+	err := cs.transact(guild, func(all map[string]Case) (bool, error) {
+		for _, c := range all {
+			if (user == "" || c.UserID == user) && (!pending || c.Status == "pending") {
+				out = append(out, c)
+			}
+		}
+		return false, nil
+	})
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, err
+}
+func (cs *CaseStore) transition(guild, id, from, to, reviewer, result string) error {
+	return cs.transact(guild, func(all map[string]Case) (bool, error) {
+		c, ok := all[id]
+		if !ok || c.Status != from {
+			return false, errors.New("case unavailable or already handled")
+		}
+		c.Status = to
+		c.Reviewer = reviewer
+		c.Result = result
+		c.UpdatedAt = time.Now().UTC()
+		all[id] = c
+		return true, nil
+	})
+}
+
+// Claim before Discord: after a crash we cannot infer whether the remote call ran.
+func (m *Manager) startAction(msg *discordgo.Message, reason string) bool {
+	if m.cases == nil {
+		return true
+	}
+	err := m.cases.create(Case{ID: msg.ID, ChannelID: msg.ChannelID, GuildID: msg.GuildID, UserID: msg.Author.ID, Reason: reason, Status: "executing", Result: "Acción en curso; comprobar en Discord si se interrumpe"})
+	if err != nil {
+		fmt.Printf("Acción no iniciada: %v\n", err)
+	}
+	return err == nil
+}
+func (m *Manager) actionCase(guildID, msgID, userID, reason, result string) string {
+	if m.cases == nil {
+		return ""
+	}
+	err := m.cases.transition(guildID, msgID, "executing", "closed", "", result)
+	if err != nil {
+		fmt.Printf("Error guardando caso: %v\n", err)
+		return ""
+	}
+	return msgID
+}
+func (m *Manager) HandleScam(s BotSession, msg *discordgo.Message, reason, detail string, crop []byte) {
+	if msg == nil || msg.Author == nil {
+		return
+	}
+	if !m.ConfigFor(msg.GuildID).ReviewImages {
+		m.KickAndPurge(s, msg, reason, detail, crop)
+		return
+	}
+	if m.cases == nil || msg == nil || msg.Author == nil {
+		fmt.Println("Revisión no disponible: caso no guardado")
+		return
+	}
+	err := m.cases.create(Case{ID: msg.ID, ChannelID: msg.ChannelID, GuildID: msg.GuildID, UserID: msg.Author.ID, Reason: reason, Result: "No se aplicó ninguna sanción. Comprueba el mensaje original; si falta evidencia, deja el caso pendiente o descártalo.", Status: "pending"})
+	if err != nil {
+		fmt.Printf("Error guardando caso: %v\n", err)
+		return
+	}
+	if channel := m.GetLogChannel(msg.GuildID); channel != "" {
+		_, err = s.ChannelMessageSendComplex(channel, &discordgo.MessageSend{Content: fmt.Sprintf("Caso de imagen pendiente: `%s` · usuario `%s`", msg.ID, msg.Author.ID), Components: []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.Button{Label: "Ver caso", Style: discordgo.PrimaryButton, CustomID: "case:view:" + msg.ID}}}}})
+		if err != nil {
+			fmt.Printf("Error notificando caso: %v\n", err)
+		}
+	}
+}
+func (m *Manager) GetCase(guild, id string) (Case, error) { return m.cases.Get(guild, id) }
+func (m *Manager) ListCases(guild, user string, pending bool) ([]Case, error) {
+	return m.cases.List(guild, user, pending)
+}
+func (m *Manager) DiscardCase(guild, id, reviewer string) error {
+	return m.cases.transition(guild, id, "pending", "discarded", reviewer, "Descartado")
+}
+
+// ConfirmCase must only be called after fresh permission and hierarchy checks.
+func (m *Manager) ConfirmCase(s BotSession, guild, id, reviewer string) error {
+	c, err := m.GetCase(guild, id)
+	if err != nil {
+		return err
+	}
+	if err = m.cases.transition(guild, id, "pending", "executing", reviewer, "Kick solicitado; resultado incierto hasta completar"); err != nil {
+		return err
+	}
+	err = s.GuildMemberDelete(guild, c.UserID)
+	status, result := "confirmed", "Kick aplicado (sin purga)"
+	if err != nil {
+		status = "failed"
+		result = "Kick falló o resultado incierto; verificar en Discord"
+	}
+	saveErr := m.cases.transition(guild, id, "executing", status, reviewer, result)
+	if saveErr != nil {
+		return fmt.Errorf("resultado incierto: %w", saveErr)
+	}
+	if err != nil {
+		return fmt.Errorf("kick: %w", err)
+	}
+	return nil
+}

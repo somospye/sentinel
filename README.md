@@ -43,12 +43,20 @@ Somos la comunidad hispana más grande de **programación** y **estudio** en Dis
    ```
 3. Instala dependencias:
    ```bash
-   go mod tidy
+   go mod download
    ```
 4. Ejecuta el proyecto:
    ```bash
-   go run main.go
+   go run .
    ```
+
+### Datos y permisos
+
+Usa una sola instancia por directorio de datos. Compose monta `./data` en `/app/data`. Antes de actualizar, detén el bot y respalda la configuración, la actividad y las referencias; si estaban dentro del contenedor anterior, cópialas **antes de recrearlo**. Copia `config.json` al nuevo directorio. La actividad global antigua no se atribuye a ningún servidor: durante esa primera semana un miembro puede volver a tratarse como inactivo. Para ensayar la restauración, usa una copia de los datos, nunca dos instancias sobre los mismos archivos.
+
+Activa el intent **Message Content** en el portal de Discord. Concede al bot solo los permisos que use: ver canales, leer historial, enviar mensajes e insertar enlaces; gestionar mensajes, aislar o expulsar miembros para las acciones habilitadas; ver el registro de auditoría para identificar responsables. El rol de Sentinel debe estar por encima de los miembros que modera. El runtime nativo está en `runtime/`; `models/vit_nsfw.onnx` es opcional. Compilar requiere CGO y un compilador C.
+
+En un servidor de pruebas, abre `/config estado`, elige el canal y confirma **Probar envío**. Con `/config ajustar revisar-imagenes:True` las coincidencias de scam pasan a revisión sin sancionar. La política anterior de expulsión y limpieza se conserva si no eliges revisión. `/casos pendientes` y `/casos usuario` permiten revisar o buscar sin volver a publicar el contenido. Antes de activar una política, comprueba el flujo con un moderador sin darle instrucciones y ensaya los fallos de permisos y reinicio. Restaurar archivos no recupera mensajes ni revierte expulsiones.
 
 ## Contribuir
 

@@ -2,9 +2,16 @@ package automod
 
 import (
 	"strings"
+	"time"
 
 	"github.com/dlclark/regexp2"
 )
+
+func boundedRegex(pattern string, options regexp2.RegexOptions) *regexp2.Regexp {
+	re := regexp2.MustCompile(pattern, options)
+	re.MatchTimeout = 75 * time.Millisecond
+	return re
+}
 
 type IFilter struct {
 	Filter      *regexp2.Regexp
@@ -19,7 +26,7 @@ func PhraseToSpamRegex(phrase string) *regexp2.Regexp {
 	sep := `[\s\W_]*`
 	numberPattern := `\$?\s*(?:\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)(?:\s*[kKmMbB])?`
 
-	reToken := regexp2.MustCompile(`(\$number)|[^\s]+`, 0)
+	reToken := boundedRegex(`(\$number)|[^\s]+`, 0)
 
 	var tokens []string
 	match, _ := reToken.FindStringMatch(phrase)
@@ -43,7 +50,7 @@ func PhraseToSpamRegex(phrase string) *regexp2.Regexp {
 
 	body := strings.Join(parts, sep)
 	// Use IgnoreCase flag instead of (?i) prefix for reliability
-	return regexp2.MustCompile(`\b(?:`+body+`)\b`, regexp2.IgnoreCase)
+	return boundedRegex(`\b(?:`+body+`)\b`, regexp2.IgnoreCase)
 }
 
 func WordPermutations(s string) []string {
@@ -114,20 +121,20 @@ func GetScamFilterList() []*regexp2.Regexp {
 }
 
 var SpamFilterList = []IFilter{
-	{Filter: regexp2.MustCompile(`https?://[\w.-]+\.click($|\W)`, regexp2.IgnoreCase), Mute: false, WarnMessage: LINK_SOSPECHOSO},
-	{Filter: regexp2.MustCompile(`https?://[\w.-]+\.info($|\W)`, regexp2.IgnoreCase), Mute: false, WarnMessage: LINK_SOSPECHOSO},
-	{Filter: regexp2.MustCompile(`https?://[\w.-]+\.ru($|\W)`, regexp2.IgnoreCase), Mute: false, WarnMessage: LINK_SOSPECHOSO},
-	{Filter: regexp2.MustCompile(`https?://[\w.-]+\.biz($|\W)`, regexp2.IgnoreCase), Mute: false, WarnMessage: LINK_SOSPECHOSO},
-	{Filter: regexp2.MustCompile(`https?://[\w.-]+\.online($|\W)`, regexp2.IgnoreCase), Mute: false, WarnMessage: LINK_SOSPECHOSO},
-	{Filter: regexp2.MustCompile(`https?://[\w.-]+\.club($|\W)`, regexp2.IgnoreCase), Mute: false, WarnMessage: LINK_SOSPECHOSO},
-	{Filter: regexp2.MustCompile(`(https?://)?(t\.me|telegram\.me|wa\.me|whatsapp\.me)/.+`, regexp2.IgnoreCase), Mute: true},
-	{Filter: regexp2.MustCompile(`(https?://)?(pornhub|xvideos|xhamster|xnxx|hentaila)(\.\S+)+/`, regexp2.IgnoreCase), Mute: true},
-	{Filter: regexp2.MustCompile(`(?!(https?://)?discord\.gg/programacion$)(https?://)?discord\.gg/\w+`, regexp2.IgnoreCase), Mute: false},
-	{Filter: regexp2.MustCompile(`(?!(https?://)?discord\.com/invite/programacion$)(https?://)?discord\.com/invite/.+`, regexp2.IgnoreCase), Mute: true},
-	{Filter: regexp2.MustCompile(`(https?://)?multiigims.netlify.app`, regexp2.IgnoreCase), Mute: true},
-	{Filter: regexp2.MustCompile(`\[.*?steamcommunity\.com/.*\]`, regexp2.IgnoreCase), Mute: true},
-	{Filter: regexp2.MustCompile(`https?://(www\.)?\w*solara\w*\.\w+/?`, regexp2.IgnoreCase), Mute: true, WarnMessage: SPAM_BOT},
-	{Filter: regexp2.MustCompile(`(?:solara|wix)(?=.*\broblox\b)(?=.*(?:executor|free)).*`, regexp2.IgnoreCase|regexp2.Singleline), Mute: true, WarnMessage: SPAM_BOT},
-	{Filter: regexp2.MustCompile(`(?:https?://(?:www\.)?|www\.)?outlier\.ai\b`, regexp2.IgnoreCase), Mute: true, WarnMessage: SPAM_BOT},
-	{Filter: regexp2.MustCompile(`(?=.*\b(eth|ethereum|btc|bitcoin|capital|crypto|memecoins|nitro|\$|nsfw)\b)(?=.*\b(gana\w*|gratis|multiplica\w*|inver\w*|giveaway|server|free|earn)\b)`, regexp2.IgnoreCase|regexp2.Singleline), Mute: false, WarnMessage: "Posible estafa detectada"},
+	{Filter: boundedRegex(`https?://[\w.-]+\.click($|\W)`, regexp2.IgnoreCase), Mute: false, WarnMessage: LINK_SOSPECHOSO},
+	{Filter: boundedRegex(`https?://[\w.-]+\.info($|\W)`, regexp2.IgnoreCase), Mute: false, WarnMessage: LINK_SOSPECHOSO},
+	{Filter: boundedRegex(`https?://[\w.-]+\.ru($|\W)`, regexp2.IgnoreCase), Mute: false, WarnMessage: LINK_SOSPECHOSO},
+	{Filter: boundedRegex(`https?://[\w.-]+\.biz($|\W)`, regexp2.IgnoreCase), Mute: false, WarnMessage: LINK_SOSPECHOSO},
+	{Filter: boundedRegex(`https?://[\w.-]+\.online($|\W)`, regexp2.IgnoreCase), Mute: false, WarnMessage: LINK_SOSPECHOSO},
+	{Filter: boundedRegex(`https?://[\w.-]+\.club($|\W)`, regexp2.IgnoreCase), Mute: false, WarnMessage: LINK_SOSPECHOSO},
+	{Filter: boundedRegex(`(https?://)?(t\.me|telegram\.me|wa\.me|whatsapp\.me)/.+`, regexp2.IgnoreCase), Mute: true},
+	{Filter: boundedRegex(`(https?://)?(pornhub|xvideos|xhamster|xnxx|hentaila)(\.\S+)+/`, regexp2.IgnoreCase), Mute: true},
+	{Filter: boundedRegex(`(?!(https?://)?discord\.gg/programacion$)(https?://)?discord\.gg/\w+`, regexp2.IgnoreCase), Mute: false},
+	{Filter: boundedRegex(`(?!(https?://)?discord\.com/invite/programacion$)(https?://)?discord\.com/invite/.+`, regexp2.IgnoreCase), Mute: true},
+	{Filter: boundedRegex(`(https?://)?multiigims.netlify.app`, regexp2.IgnoreCase), Mute: true},
+	{Filter: boundedRegex(`\[.*?steamcommunity\.com/.*\]`, regexp2.IgnoreCase), Mute: true},
+	{Filter: boundedRegex(`https?://(www\.)?\w*solara\w*\.\w+/?`, regexp2.IgnoreCase), Mute: true, WarnMessage: SPAM_BOT},
+	{Filter: boundedRegex(`(?:solara|wix)(?=.*\broblox\b)(?=.*(?:executor|free)).*`, regexp2.IgnoreCase|regexp2.Singleline), Mute: true, WarnMessage: SPAM_BOT},
+	{Filter: boundedRegex(`(?:https?://(?:www\.)?|www\.)?outlier\.ai\b`, regexp2.IgnoreCase), Mute: true, WarnMessage: SPAM_BOT},
+	{Filter: boundedRegex(`(?=.*\b(eth|ethereum|btc|bitcoin|capital|crypto|memecoins|nitro|\$|nsfw)\b)(?=.*\b(gana\w*|gratis|multiplica\w*|inver\w*|giveaway|server|free|earn)\b)`, regexp2.IgnoreCase|regexp2.Singleline), Mute: false, WarnMessage: "Posible estafa detectada"},
 }

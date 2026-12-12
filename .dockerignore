@@ -3,3 +3,5 @@
 .env.example
 sentinel.exe
 scripts/
+data/
+config*.json
