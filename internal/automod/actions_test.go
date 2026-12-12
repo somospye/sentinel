@@ -14,6 +14,7 @@ type actionSession struct {
 	BotSession
 	deleteErr, kickErr, timeoutErr, sendErr, channelsErr, messagesErr error
 	deletes, kicks, timeouts, sends                                   int
+	noticeChannel                                                     string
 	notice                                                            *discordgo.MessageSend
 }
 
@@ -35,7 +36,8 @@ func (s *actionSession) GuildChannels(_ string, _ ...discordgo.RequestOption) ([
 func (s *actionSession) ChannelMessages(_ string, _ int, _, _, _ string, _ ...discordgo.RequestOption) ([]*discordgo.Message, error) {
 	return nil, s.messagesErr
 }
-func (s *actionSession) ChannelMessageSendComplex(_ string, data *discordgo.MessageSend, _ ...discordgo.RequestOption) (*discordgo.Message, error) {
+func (s *actionSession) ChannelMessageSendComplex(channel string, data *discordgo.MessageSend, _ ...discordgo.RequestOption) (*discordgo.Message, error) {
+	s.noticeChannel = channel
 	s.sends++
 	s.notice = data
 	return nil, s.sendErr
