@@ -33,6 +33,13 @@ func reviewSession(t *testing.T, reply *discordgo.Message, kicks *int) *discordg
 		w := httptest.NewRecorder()
 		switch call := r.Method + " " + strings.TrimPrefix(r.URL.Path, "/api/v"+discordgo.APIVersion); call {
 		case "POST /interactions/1/token/callback":
+			var ack discordgo.InteractionResponse
+			if err := json.NewDecoder(r.Body).Decode(&ack); err != nil {
+				t.Fatal(err)
+			}
+			if ack.Type != discordgo.InteractionResponseDeferredChannelMessageWithSource || ack.Data == nil || ack.Data.Flags&discordgo.MessageFlagsEphemeral == 0 {
+				t.Fatal("case interaction was not acknowledged privately")
+			}
 			w.WriteHeader(http.StatusNoContent)
 		case "GET /guilds/100":
 			w.WriteString(`{"id":"100","owner_id":"99"}`)
@@ -123,6 +130,59 @@ func checkCasePages(t *testing.T, command string) {
 	open()
 	if !strings.Contains(reply.Content, "Caso `1`\n") || !strings.Contains(reply.Content, "Estado: Pendiente") || kicks != 0 {
 		t.Fatalf("unexpected detail: %s (kicks=%d)", reply.Content, kicks)
+	}
+}
+
+func TestConfirmCaseDeniesRevokedKickPermission(t *testing.T) {
+	m := reviewManager(t)
+	var reply discordgo.Message
+	var kicks, privateAcks, revokedReads int
+	s := reviewSession(t, &reply, &kicks)
+	base := s.Client.Transport
+	revoked := false
+	s.Client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/members/4"):
+			w := httptest.NewRecorder()
+			w.WriteString(`{"roles":["30"]}`) // Known target role below the bot and moderator.
+			return w.Result(), nil
+		case revoked && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/members/3"):
+			revokedReads++
+			w := httptest.NewRecorder()
+			w.WriteString(`{"roles":[]}`)
+			return w.Result(), nil
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/callback"):
+			privateAcks++ // reviewSession validates the ephemeral flag on each callback.
+		}
+		return base.RoundTrip(r)
+	})
+	m.HandleScam(s, &discordgo.Message{ID: "5", GuildID: "100", Author: &discordgo.User{ID: "4"}}, "scam", "", nil)
+	i := &discordgo.Interaction{ID: "1", AppID: "2", Token: "token", GuildID: "100", Type: discordgo.InteractionMessageComponent,
+		Member: &discordgo.Member{User: &discordgo.User{ID: "3"}, Roles: []string{"20"}, Permissions: discordgo.PermissionKickMembers},
+		Data:   discordgo.MessageComponentInteractionData{CustomID: "case:view:5"},
+	}
+	handleCases(s, &discordgo.InteractionCreate{Interaction: i}, m)
+	var confirm string
+	for _, row := range reply.Components {
+		for _, component := range row.(*discordgo.ActionsRow).Components {
+			if b, ok := component.(*discordgo.Button); ok && b.Label == "Expulsar sin borrar mensajes" && !b.Disabled {
+				confirm = b.CustomID
+			}
+		}
+	}
+	if confirm == "" || privateAcks != 1 || !strings.Contains(reply.Content, "Estado: Pendiente") {
+		t.Fatalf("expected pending case with confirmation button, got %q", reply.Content)
+	}
+
+	revoked = true // The interaction still carries the previously authorized snapshot.
+	i.Data = discordgo.MessageComponentInteractionData{CustomID: confirm}
+	handleCases(s, &discordgo.InteractionCreate{Interaction: i}, m)
+	if privateAcks != 2 || revokedReads == 0 || !strings.Contains(reply.Content, "Acceso denegado") || kicks != 0 {
+		t.Fatalf("private acknowledgements=%d fresh member reads=%d reply=%q kicks=%d", privateAcks, revokedReads, reply.Content, kicks)
+	}
+	c, err := m.GetCase("100", "5")
+	if err != nil || c.Status != "pending" || c.Reviewer != "" {
+		t.Fatalf("case after denial: status=%q reviewer=%q err=%v", c.Status, c.Reviewer, err)
 	}
 }
 
