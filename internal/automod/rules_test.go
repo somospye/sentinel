@@ -1,10 +1,39 @@
 package automod
 
 import (
-	"github.com/bwmarrin/discordgo"
 	"testing"
 	"time"
+
+	"github.com/bwmarrin/discordgo"
 )
+
+func TestAnalyzeMessageSpamFilterPrecedesMassMention(t *testing.T) {
+	for _, tc := range []struct {
+		name, prefix, reason string
+		timeouts             int
+	}{
+		{"mentions alone", "hola", "Mass Mention", 1},
+		{"mentions with spam link", "https://example.click", "Spam Filter", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &Manager{SpamFilters: SpamFilterList, cases: NewCaseStore(t.TempDir())}
+			msg := &discordgo.Message{ID: "1", GuildID: "2", ChannelID: "3", Author: &discordgo.User{ID: "4"}, Content: tc.prefix}
+			for _, id := range []string{"10", "11", "12", "13", "14", "15"} {
+				msg.Mentions = append(msg.Mentions, &discordgo.User{ID: id})
+				msg.Content += " <@" + id + ">"
+			}
+			s := &actionSession{}
+			m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: msg})
+			if s.deletes != 1 || s.timeouts != tc.timeouts {
+				t.Errorf("deletes=%d timeouts=%d; want 1 and %d", s.deletes, s.timeouts, tc.timeouts)
+			}
+			c, err := m.GetCase(msg.GuildID, msg.ID)
+			if err != nil || c.Reason != tc.reason {
+				t.Fatalf("recorded reason=%q err=%v; want %q", c.Reason, err, tc.reason)
+			}
+		})
+	}
+}
 
 func TestFrequencyIsPerGuildAndEmptyTextIsNotARepeat(t *testing.T) {
 	m := &Manager{messageHistory: make(map[string][]messageEntry)}
