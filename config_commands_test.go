@@ -17,6 +17,24 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+// configSession gives the bot permission to post embeds in the selected channel.
+func configSession(t *testing.T, guild, channel string) *discordgo.Session {
+	t.Helper()
+	s, err := discordgo.New("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.State.User = &discordgo.User{ID: "9"}
+	if err := s.State.GuildAdd(&discordgo.Guild{ID: guild,
+		Channels: []*discordgo.Channel{{ID: channel, GuildID: guild}},
+		Members:  []*discordgo.Member{{User: s.State.User}},
+		Roles:    []*discordgo.Role{{ID: guild, Permissions: discordgo.PermissionViewChannel | discordgo.PermissionSendMessages | discordgo.PermissionEmbedLinks}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
 func TestHandleConfigRejectsEntireSetWhenSecondChannelIsInvalid(t *testing.T) {
 	const guild = "100"
 	path := filepath.Join(t.TempDir(), "config.json")
@@ -27,18 +45,7 @@ func TestHandleConfigRejectsEntireSetWhenSecondChannelIsInvalid(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s, err := discordgo.New("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.State.User = &discordgo.User{ID: "9"}
-	if err := s.State.GuildAdd(&discordgo.Guild{ID: guild,
-		Channels: []*discordgo.Channel{{ID: "20", GuildID: guild}},
-		Members:  []*discordgo.Member{{User: s.State.User}},
-		Roles:    []*discordgo.Role{{ID: guild, Permissions: discordgo.PermissionViewChannel | discordgo.PermissionSendMessages | discordgo.PermissionEmbedLinks}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	s := configSession(t, guild, "20")
 
 	var calls []string
 	s.Client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -92,6 +99,86 @@ func TestHandleConfigRejectsEntireSetWhenSecondChannelIsInvalid(t *testing.T) {
 	t.Cleanup(reopened.CloseImages)
 	if got := reopened.ConfigFor(guild); got != before {
 		t.Fatalf("partial update on disk: %+v; want %+v", got, before)
+	}
+}
+
+func TestHandleConfigSendsTestMessageOnlyAfterConfirmation(t *testing.T) {
+	const guild, channel = "100", "20"
+	m := automod.NewManager(filepath.Join(t.TempDir(), "config.json"))
+	t.Cleanup(m.CloseImages)
+	if err := m.UpdateConfig(guild, func(c *automod.Config) { c.LogChannelID = channel }); err != nil {
+		t.Fatal(err)
+	}
+	s := configSession(t, guild, channel)
+
+	// Each click gets its own interaction token. Only an edit of that click's
+	// ephemeral acknowledgement can count as its private reply.
+	click := func(token, button string, wantPosts int) discordgo.Message {
+		t.Helper()
+		var reply discordgo.Message
+		var acks, posts, edits int
+		s.Client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			call := r.Method + " " + strings.TrimPrefix(r.URL.Path, "/api/v"+discordgo.APIVersion)
+			w := httptest.NewRecorder()
+			switch call {
+			case "POST /interactions/" + token + "/" + token + "/callback":
+				var ack discordgo.InteractionResponse
+				if err := json.NewDecoder(r.Body).Decode(&ack); err != nil {
+					t.Fatal(err)
+				}
+				if ack.Type != discordgo.InteractionResponseDeferredChannelMessageWithSource || ack.Data == nil || ack.Data.Flags&discordgo.MessageFlagsEphemeral == 0 {
+					t.Fatal("expected private acknowledgement")
+				}
+				acks++
+				w.WriteHeader(http.StatusNoContent)
+			case "GET /channels/20":
+				w.WriteString(`{"id":"20","guild_id":"100","type":0}`)
+			case "POST /channels/20/messages":
+				var message discordgo.Message
+				if err := json.NewDecoder(r.Body).Decode(&message); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(message.Content, "Prueba de Sentinel") {
+					t.Fatalf("not a test message: %q", message.Content)
+				}
+				posts++
+				w.WriteString(`{"id":"30","channel_id":"20"}`)
+			case "PATCH /webhooks/2/" + token + "/messages/@original":
+				if acks != 1 || posts != wantPosts {
+					t.Fatalf("at private reply: acknowledgements=%d posts=%d; want 1 and %d", acks, posts, wantPosts)
+				}
+				if err := json.NewDecoder(r.Body).Decode(&reply); err != nil {
+					t.Fatal(err)
+				}
+				edits++
+				w.WriteString(`{}`)
+			default:
+				t.Fatalf("unexpected Discord request: %s", call)
+			}
+			return w.Result(), nil
+		})
+		handleConfig(s, &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
+			ID: token, AppID: "2", Token: token, GuildID: guild, Type: discordgo.InteractionMessageComponent,
+			Member: &discordgo.Member{User: &discordgo.User{ID: "3"}, Permissions: discordgo.PermissionManageGuild},
+			Data:   discordgo.MessageComponentInteractionData{CustomID: button},
+		}}, m, "")
+		if acks != 1 || edits != 1 || posts != wantPosts {
+			t.Fatalf("click %s: acknowledgements=%d replies=%d posts=%d; want 1, 1, %d", button, acks, edits, posts, wantPosts)
+		}
+		return reply
+	}
+	_, rows := configPanel(m.ConfigFor(guild), false)
+	probe := rows[1].(discordgo.ActionsRow).Components[0].(discordgo.Button)
+	prompt := click("101", probe.CustomID, 0)
+	if !strings.Contains(prompt.Content, "¿Enviar") || !strings.Contains(prompt.Content, "<#20>") || len(prompt.Components) != 1 {
+		t.Fatalf("expected confirmation naming the channel, got %q", prompt.Content)
+	}
+	confirm := prompt.Components[0].(*discordgo.ActionsRow).Components[0].(*discordgo.Button)
+	if confirm.Label != "Confirmar envío" {
+		t.Fatalf("unexpected button: %+v", confirm)
+	}
+	if reply := click("102", confirm.CustomID, 1); reply.Content != "Listo: mensaje de prueba enviado." {
+		t.Fatal(reply.Content)
 	}
 }
 
