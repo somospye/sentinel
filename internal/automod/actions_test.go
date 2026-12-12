@@ -3,6 +3,7 @@ package automod
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -71,6 +72,58 @@ func TestKickFailureAndIncompletePurge(t *testing.T) {
 	got = m.KickAndPurge(s, msg, "Scam", "", nil)
 	if !strings.Contains(got, "Expulsión aplicada") || !strings.Contains(got, "Purga incompleta") {
 		t.Fatal(got)
+	}
+}
+
+type partialPurgeSession struct {
+	actionSession
+	batches    [][]string
+	individual []string
+}
+
+func (*partialPurgeSession) ChannelMessages(_ string, _ int, _, _, _ string, _ ...discordgo.RequestOption) ([]*discordgo.Message, error) {
+	author := &discordgo.User{ID: "4"}
+	return []*discordgo.Message{{ID: "11", Author: author}, {ID: "12", Author: author}}, nil
+}
+
+func (s *partialPurgeSession) ChannelMessagesBulkDelete(_ string, ids []string, _ ...discordgo.RequestOption) error {
+	s.batches = append(s.batches, slices.Clone(ids))
+	return errors.New("bulk delete rejected")
+}
+
+func (s *partialPurgeSession) ChannelMessageDelete(_, id string, _ ...discordgo.RequestOption) error {
+	s.individual = append(s.individual, id)
+	if id == "12" {
+		return errors.New("individual delete rejected")
+	}
+	return nil
+}
+
+func TestKickAndPurgeCountsOnlyConfirmedDeletes(t *testing.T) {
+	dir := t.TempDir()
+	m := &Manager{cases: NewCaseStore(dir), GuildConfig: map[string]*Config{"2": {LogChannelID: "staff"}}}
+	msg := &discordgo.Message{ID: "10", GuildID: "2", ChannelID: "c", Author: &discordgo.User{ID: "4"}}
+	s := &partialPurgeSession{}
+	m.KickAndPurge(s, msg, "Scam", "", nil)
+
+	if s.kicks != 1 || len(s.batches) != 1 || !slices.Equal(s.batches[0], []string{"11", "12"}) {
+		t.Fatalf("kicks=%d bulk deletes=%v", s.kicks, s.batches)
+	}
+	// The triggering message is removed separately, before the purge.
+	if !slices.Equal(s.individual, []string{"10", "11", "12"}) {
+		t.Fatalf("individual deletes=%v", s.individual)
+	}
+	if s.sends != 1 || s.noticeChannel != "staff" || s.notice == nil || len(s.notice.Embeds) != 1 {
+		t.Fatal("expected one staff notice")
+	}
+	c, err := NewCaseStore(dir).Get(msg.GuildID, msg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for source, text := range map[string]string{"staff notice": s.notice.Embeds[0].Description, "saved case": c.Result} {
+		if !strings.Contains(text, "Purga incompleta (1 mensajes eliminados)") && !strings.Contains(text, "Purga incompleta (1 mensaje eliminado)") {
+			t.Errorf("%s: %q", source, text)
+		}
 	}
 }
 
