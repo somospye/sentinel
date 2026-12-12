@@ -6,6 +6,30 @@ import (
 	"testing"
 )
 
+func TestStartupPreservesTruncatedConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	const truncated = `{"123":{"log_channel_id":"456"`
+	if err := os.WriteFile(path, []byte(truncated), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewManager(path)
+	t.Cleanup(m.CloseImages)
+	if m.ConfigError() == nil {
+		t.Fatal("startup did not report the truncated config")
+	}
+	if err := m.UpdateConfig("123", func(c *Config) { c.LogChannelID = "789" }); err == nil {
+		t.Fatal("update accepted after loading a truncated config")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != truncated {
+		t.Fatalf("config.json changed: got %q, want %q", got, truncated)
+	}
+}
+
 func TestUpdateConfigPublishesOnlyAfterSave(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	m := &Manager{configPath: path, GuildConfig: make(map[string]*Config)}
