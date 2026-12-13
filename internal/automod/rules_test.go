@@ -73,7 +73,7 @@ func TestFrequencyIsPerGuildAndEmptyTextIsNotARepeat(t *testing.T) {
 func TestSpamEditIsModeratedOnceWithoutCountingAnotherPost(t *testing.T) {
 	m := &Manager{
 		SpamFilters: SpamFilterList, cases: NewCaseStore(t.TempDir()),
-		messageHistory: make(map[string][]messageEntry), LastActivity: make(map[string]time.Time),
+		messageHistory: make(map[string][]messageEntry),
 	}
 	s := &actionSession{}
 	original := discordgo.Message{ID: "1", GuildID: "2", ChannelID: "3", Author: &discordgo.User{ID: "4"}, Content: "hola"}
@@ -100,7 +100,7 @@ func TestSpamEditIsModeratedOnceWithoutCountingAnotherPost(t *testing.T) {
 }
 
 func TestDuplicateCreateAndPartialEdit(t *testing.T) {
-	m := &Manager{messageHistory: make(map[string][]messageEntry), LastActivity: make(map[string]time.Time)}
+	m := &Manager{messageHistory: make(map[string][]messageEntry)}
 	msg := &discordgo.Message{ID: "1", GuildID: "a", Author: &discordgo.User{ID: "u"}, Content: "hola"}
 	s := &rejectedTimeoutSession{}
 	for n := 0; n < 5; n++ {

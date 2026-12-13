@@ -61,13 +61,9 @@ type Manager struct {
 	mu             sync.RWMutex
 	seen           map[string]time.Time
 	nextSweep      time.Time
-	activityDirty  bool
-	activityErr    error
 	messageHistory map[string][]messageEntry
 	configErr      error
 	configPath     string
-	activityPath   string
-	LastActivity   map[string]time.Time
 }
 
 type messageEntry struct {
@@ -83,15 +79,12 @@ func NewManager(configPath string) *Manager {
 		GuildConfig: make(map[string]*Config),
 
 		messageHistory: make(map[string][]messageEntry),
-		LastActivity:   make(map[string]time.Time),
 		configPath:     configPath,
-		activityPath:   strings.TrimSuffix(configPath, ".json") + "_activity.json",
 	}
 	if scanner := CLIPScan(); scanner != nil {
 		m.Scanner = scanner
 	}
 	m.LoadConfig()
-	m.LoadActivity()
 	m.recoverReviews()
 
 	nsfw, err := NewNSFWDetector()
@@ -264,7 +257,7 @@ func legacyImageAttachment(a *discordgo.MessageAttachment) bool {
 	}
 	return strings.HasPrefix(a.ContentType, "image/")
 }
-func legacyImageAction(msg *discordgo.Message, edit bool, last, now time.Time) bool {
+func legacyImageAction(msg *discordgo.Message, edit bool, now time.Time) bool {
 	n := 0
 	for _, a := range msg.Attachments {
 		if !isImageAttachment(a) {
@@ -278,5 +271,11 @@ func legacyImageAction(msg *discordgo.Message, edit bool, last, now time.Time) b
 	if edit {
 		return n >= 3
 	}
-	return n >= 2 || (n == 1 && (now.Sub(last) > 7*24*time.Hour || (msg.Member != nil && now.Sub(msg.Member.JoinedAt) < 7*24*time.Hour)))
+	// Missing history is not evidence of inactivity. For a single image,
+	// only a recent join verified by Discord retains the old action policy.
+	if n != 1 || msg.Member == nil {
+		return n >= 2
+	}
+	age := now.Sub(msg.Member.JoinedAt)
+	return age >= 0 && age < 7*24*time.Hour
 }

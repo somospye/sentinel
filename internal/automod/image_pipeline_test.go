@@ -15,7 +15,7 @@ import (
 func TestAnalyzeMessageAtImageCapacityNotifiesWithoutSanction(t *testing.T) {
 	m := &Manager{
 		GuildConfig:    map[string]*Config{"guild": {LogChannelID: "staff"}},
-		messageHistory: make(map[string][]messageEntry), LastActivity: make(map[string]time.Time),
+		messageHistory: make(map[string][]messageEntry),
 	}
 	for range 2 {
 		if !m.imageJobs.admit() {
@@ -66,7 +66,7 @@ func TestMissingNSFWModelWarnsWithoutDisablingTextModeration(t *testing.T) {
 	m := &Manager{
 		GuildConfig: map[string]*Config{"2": {NSFWDetection: true, LogChannelID: "staff"}},
 		Scanner:     fixtureScanner{}, SpamFilters: SpamFilterList,
-		messageHistory: make(map[string][]messageEntry), LastActivity: make(map[string]time.Time),
+		messageHistory: make(map[string][]messageEntry),
 	}
 	s := &actionSession{}
 	user := &discordgo.User{ID: "4"}
@@ -103,7 +103,7 @@ func TestScamReviewPrecedesNSFW(t *testing.T) {
 	for _, order := range [][]string{{"nsfw", "scam"}, {"scam", "nsfw"}} {
 		t.Run(strings.Join(order, "_then_"), func(t *testing.T) {
 			classifier := &fixtureClassifier{}
-			m := &Manager{Scanner: fixtureScanner{}, NSFW: classifier, cases: NewCaseStore(t.TempDir()), GuildConfig: map[string]*Config{"2": {NSFWDetection: true, ReviewImages: true}}, messageHistory: make(map[string][]messageEntry), LastActivity: make(map[string]time.Time)}
+			m := &Manager{Scanner: fixtureScanner{}, NSFW: classifier, cases: NewCaseStore(t.TempDir()), GuildConfig: map[string]*Config{"2": {NSFWDetection: true, ReviewImages: true}}, messageHistory: make(map[string][]messageEntry)}
 			msg := &discordgo.Message{ID: "1", GuildID: "2", ChannelID: "3", Author: &discordgo.User{ID: "4"}}
 			for _, kind := range order {
 				msg.Attachments = append(msg.Attachments, &discordgo.MessageAttachment{ContentType: "image/png", URL: server.URL + "/" + kind})

@@ -55,10 +55,6 @@ func main() {
 	if err := manager.ConfigError(); err != nil {
 		log.Fatalf("Configuración ilegible: no se iniciará la moderación: %v", err)
 	}
-	stopActivity := make(chan struct{})
-	activityDone := make(chan struct{})
-	go manager.TrackActivity(stopActivity, activityDone)
-	defer func() { close(stopActivity); <-activityDone }()
 	scamPath := "./assets/scam"
 	if manager.Scanner != nil {
 		err = manager.Scanner.LoadScamImages(scamPath)

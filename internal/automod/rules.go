@@ -145,7 +145,6 @@ func (m *Manager) analyze(s BotSession, msg *discordgo.Message, edit, partial bo
 		}
 	}
 	// Count a post once, but check every accepted revision and every image.
-	var last time.Time
 	d := m.evaluateText(msg)
 	risk := m.textRisk(msg, now)
 	cfg := m.ConfigFor(msg.GuildID)
@@ -175,13 +174,6 @@ func (m *Manager) analyze(s BotSession, msg *discordgo.Message, edit, partial bo
 	if d.reason == "" && !edit && !incomplete {
 		if m.isSpamming(msg.GuildID, msg.Author.ID, msg.Content, now) {
 			d = textDecision{"Spam", "Enviando mensajes demasiado rápido.", 5 * time.Minute}
-		} else {
-			m.mu.Lock()
-			actor := msg.GuildID + ":" + msg.Author.ID
-			last = m.LastActivity[actor]
-			m.LastActivity[actor] = now
-			m.activityDirty = true
-			m.mu.Unlock()
 		}
 	}
 	m.recordText(msg.GuildID, edit, d.reason != "" || risk >= reviewThreshold)
@@ -189,7 +181,7 @@ func (m *Manager) analyze(s BotSession, msg *discordgo.Message, edit, partial bo
 		m.TakeAction(s, msg, d.reason, d.detail, d.timeout, nil)
 	}
 	if countImageAttachments(msg.Attachments) > 0 {
-		m.analyzeImages(s, msg, imagePolicy{cfg: cfg, risk: risk, acted: d.reason != "", textFailure: failure, revision: now.Add(5 * time.Minute), legacy: !partial && legacyImageAction(msg, edit, last, now)})
+		m.analyzeImages(s, msg, imagePolicy{cfg: cfg, risk: risk, acted: d.reason != "", textFailure: failure, revision: now.Add(5 * time.Minute), legacy: !partial && legacyImageAction(msg, edit, now)})
 	} else if incomplete {
 		m.review(nil, msg, failure, true)
 	} else if d.reason == "" && risk >= reviewThreshold {
@@ -211,12 +203,6 @@ func (m *Manager) acceptEvent(messageKey, key string, now time.Time) bool {
 		for k, h := range m.messageHistory {
 			if len(h) == 0 || now.Sub(h[len(h)-1].Timestamp) > 5*time.Second {
 				delete(m.messageHistory, k)
-			}
-		}
-		for k, t := range m.LastActivity {
-			if now.Sub(t) > 7*24*time.Hour {
-				delete(m.LastActivity, k)
-				m.activityDirty = true
 			}
 		}
 		m.nextSweep = now.Add(time.Minute)

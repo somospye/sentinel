@@ -60,7 +60,6 @@ func TestIncompletenessAndRetries(t *testing.T) {
 	defer server.Close()
 	m := coverageManager(t)
 	m.GuildConfig["2"] = &Config{GoreDetection: true}
-	m.LastActivity = map[string]time.Time{}
 	s := &actionSession{}
 	m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: coverageMessage(server.URL)})
 	m.imageJobs.stop()
