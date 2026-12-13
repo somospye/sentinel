@@ -42,6 +42,9 @@ func (j *imageJobs) stop() { j.mu.Lock(); j.closed = true; j.mu.Unlock(); j.acti
 
 func (m *Manager) CloseImages() {
 	m.imageJobs.stop()
+	if m.semantic != nil {
+		m.semantic.close()
+	}
 	if m.graphic != nil {
 		m.graphic.Close()
 	}
@@ -55,7 +58,7 @@ func (m *Manager) CloseImages() {
 
 func (m *Manager) imageUnanalysed(s BotSession, msg *discordgo.Message, why string) {
 	prefix := "Imagen no analizada"
-	if why == ruleFailure || strings.Contains(why, "edición") {
+	if why == ruleFailure || why == semanticFailure || strings.Contains(why, "edición") {
 		prefix = "Análisis incompleto"
 	}
 	detail := fmt.Sprintf("%s: %s (mensaje %s, canal %s)", prefix, why, msg.ID, msg.ChannelID)

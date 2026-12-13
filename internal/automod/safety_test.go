@@ -190,6 +190,67 @@ func TestIndependentGraphicPolicy(t *testing.T) {
 	}
 }
 
+func TestUnverifiedEditRevokesConfirmation(t *testing.T) {
+	for _, session := range []BotSession{&actionSession{}, &partialReader{&actionSession{}, "9"}} {
+		m := coverageManager(t)
+		msg := coverageMessage("")
+		m.review(nil, msg, ScamImageReason, false)
+		now := time.Now()
+		m.acceptEvent("2:1", "2:1", now)
+		msg.Author = nil
+		msg.Attachments = nil
+		msg.Content = "edición sin identidad verificable"
+		m.AnalyzeMessageEdit(session, &discordgo.MessageUpdate{Message: msg})
+		c, err := m.GetCase("2", "1")
+		if err != nil || !c.ReviewOnly || c.UserID != "4" || c.Status != "pending" {
+			t.Errorf("previous case not restricted: %+v %v", c, err)
+		}
+		if m.seen["latest:2:1"] == now.Add(5*time.Minute) {
+			t.Error("old image job still current")
+		}
+		s := &actionSession{}
+		if err := m.ConfirmCase(s, "2", "1", "8"); err == nil || s.kicks != 0 {
+			t.Fatal("stale confirmation authorized a kick")
+		}
+	}
+}
+
+func TestTimestampOnlyEditRevokesConfirmation(t *testing.T) {
+	m := coverageManager(t)
+	msg := coverageMessage("")
+	m.review(nil, msg, ScamImageReason, false)
+	now := time.Now()
+	msg.Author = nil
+	msg.Attachments = nil
+	msg.EditedTimestamp = &now
+	m.AnalyzeMessageEdit(&actionSession{}, &discordgo.MessageUpdate{Message: msg})
+	c, err := m.GetCase("2", "1")
+	if err != nil || !c.ReviewOnly {
+		t.Fatalf("timestamp-only edit still confirmable: %+v %v", c, err)
+	}
+}
+
+func TestMissingSemanticModelNeverClearsOrSanctions(t *testing.T) {
+	m := coverageManager(t)
+	cfg := m.GuildConfig["2"]
+	cfg.SemanticDetection = true
+	msg := coverageMessage("")
+	msg.Attachments = nil
+	msg.Content = "hola"
+	s := &actionSession{}
+	m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: msg})
+	c, err := m.GetCase("2", "1")
+	if err != nil || !c.ReviewOnly || c.Reason != semanticFailure || s.kicks != 0 {
+		t.Fatalf("unexpected case %+v %v", c, err)
+	}
+	cfg.OCRDetection = true
+	m.ocr = func(image.Image) (string, error) { return msg.Content, nil }
+	r := m.infer("2", image.NewGray(image.Rect(0, 0, 2, 2)), *cfg)
+	if r.failure != semanticFailure || r.complete["OCR"] {
+		t.Fatalf("incomplete OCR was cleared: %+v", r)
+	}
+}
+
 func TestRevisionCannotInheritKick(t *testing.T) {
 	m := coverageManager(t)
 	s := &actionSession{}

@@ -25,6 +25,7 @@ func configOptions() []*discordgo.ApplicationCommandOption {
 		{Name: "gore", Description: "Revisar indicios de gore", Type: discordgo.ApplicationCommandOptionBoolean},
 		{Name: "violencia", Description: "Revisar indicios de violencia física", Type: discordgo.ApplicationCommandOptionBoolean},
 		{Name: "sensible", Description: "Revisar imágenes potencialmente sensibles", Type: discordgo.ApplicationCommandOptionBoolean},
+		{Name: "semantica", Description: "Revisar la intención de texto y OCR con MiniLM local", Type: discordgo.ApplicationCommandOptionBoolean},
 		{Name: "ocr", Description: "Analizar texto de imágenes localmente", Type: discordgo.ApplicationCommandOptionBoolean},
 		{Name: "revisar-imagenes", Description: "Activado: revisar coincidencias. Desactivado: expulsión y limpieza automáticas.", Type: discordgo.ApplicationCommandOptionBoolean},
 	}
@@ -71,7 +72,7 @@ func configPanel(c automod.Config, detector bool) (string, []discordgo.MessageCo
 		}
 		return "no"
 	}
-	text += fmt.Sprintf("\nSolo revisión NSFW: %s · Gore: %s · Violencia: %s · Sensible: %s · OCR: %s\nDisponibilidad y cobertura: `/moderacion estado`.", flag(c.ReviewSexual), flag(c.GoreDetection), flag(c.ViolenceDetection), flag(c.SensitiveDetection), flag(c.OCRDetection))
+	text += fmt.Sprintf("\nSolo revisión NSFW: %s · Gore: %s · Violencia: %s · Sensible: %s · OCR: %s · Semántica: %s\nDisponibilidad y cobertura: `/moderacion estado`.", flag(c.ReviewSexual), flag(c.GoreDetection), flag(c.ViolenceDetection), flag(c.SensitiveDetection), flag(c.OCRDetection), flag(c.SemanticDetection))
 	rows := []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{MenuType: discordgo.ChannelSelectMenu, CustomID: "cfg:channel", Placeholder: "Elegir canal de sanciones", ChannelTypes: []discordgo.ChannelType{discordgo.ChannelTypeGuildText}, MaxValues: 1}}}}
 	if c.LogChannelID != "" {
 		rows = append(rows, configButton("Probar envío", "cfg:test:"+c.LogChannelID))
@@ -160,6 +161,8 @@ func handleConfig(s *discordgo.Session, i *discordgo.InteractionCreate, m *autom
 					c.ViolenceDetection = o.BoolValue()
 				case "sensible":
 					c.SensitiveDetection = o.BoolValue()
+				case "semantica":
+					c.SemanticDetection = o.BoolValue()
 				case "ocr":
 					c.OCRDetection = o.BoolValue()
 				case "revisar-imagenes":

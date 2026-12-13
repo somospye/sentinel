@@ -29,6 +29,7 @@ type BotSession interface {
 }
 
 type Config struct {
+	SemanticDetection   bool      `json:"semantic_detection,omitempty"`
 	ReviewSexual        bool      `json:"review_sexual,omitempty"`
 	GoreDetection       bool      `json:"gore_detection,omitempty"`
 	ViolenceDetection   bool      `json:"violence_detection,omitempty"`
@@ -43,6 +44,7 @@ type Config struct {
 }
 
 type Manager struct {
+	semantic       *semanticModel
 	campaigns      map[[32]byte]campaign
 	monitor        monitoring
 	cache          imageCache

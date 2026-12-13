@@ -44,6 +44,9 @@ go.work.sum
 models/vit_nsfw.onnx
 models/clip_safety.onnx
 models/clip_safety.json*
+models/semantic.onnx
+models/semantic.json*
+models/semantic-tokenizer.json
 /analysis/
 /scam-domains.txt
 

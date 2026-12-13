@@ -136,6 +136,14 @@ func (m *Manager) infer(guild string, img image.Image, cfg Config) scan {
 		} else {
 			r.complete["OCR"] = true
 			r.ocrRisk = m.contentRisk(text)
+			if cfg.SemanticDetection {
+				if hit, failed := m.semanticReview(guild, text); failed {
+					r.complete["OCR"] = false
+					r.failure = semanticFailure
+				} else if hit {
+					r.ocrRisk = reviewThreshold
+				}
+			}
 			for _, value := range []string{text, normalizedText(text)} {
 				switch m.evaluateText(&discordgo.Message{Content: value}).reason {
 				case ruleFailure:
@@ -152,10 +160,11 @@ func (m *Manager) infer(guild string, img image.Image, cfg Config) scan {
 }
 
 type imagePolicy struct {
-	cfg                       Config
-	risk                      int
-	acted, legacy, textFailed bool
-	revision                  time.Time
+	cfg           Config
+	risk          int
+	acted, legacy bool
+	textFailure   string
+	revision      time.Time
 }
 
 func (m *Manager) analyzeImages(s BotSession, msg *discordgo.Message, policy imagePolicy) {
@@ -247,8 +256,8 @@ func (m *Manager) resolve(s BotSession, msg *discordgo.Message, policy imagePoli
 	latest := m.ConfigFor(msg.GuildID)
 	manual := !current || !policy.legacy || cfg != latest
 	switch {
-	case policy.textFailed:
-		return m.review(nil, msg, ruleFailure, true)
+	case policy.textFailure != "":
+		return m.review(nil, msg, policy.textFailure, true)
 	case scam && failure == "":
 		if manual || cfg.ReviewImages {
 			return m.review(s, msg, ScamImageReason, manual)

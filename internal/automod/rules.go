@@ -53,14 +53,31 @@ func (m *Manager) AnalyzeMessageEdit(s BotSession, event *discordgo.MessageUpdat
 		return
 	}
 	msg := *event.Message
-	if msg.Content == "" && msg.Attachments == nil && msg.Mentions == nil {
-		return
+	noPayload := msg.Content == "" && msg.Attachments == nil && msg.Mentions == nil
+	if noPayload && msg.EditedTimestamp == nil {
+		return // e.g. an embed-only update, not evidence of an edit
 	}
-	partial := msg.Author == nil
-	if partial {
+	partial := msg.Author == nil || msg.Author.ID == ""
+	if partial || noPayload {
+		// A revision is enough to revoke authority, even if REST is slow or
+		// cannot identify the author. Do not mark an unresolved event as seen:
+		// a subsequent complete payload must still be analysed.
+		if validID(msg.GuildID) && validID(msg.ID) {
+			m.mu.Lock()
+			delete(m.seen, "latest:"+msg.GuildID+":"+msg.ID)
+			m.mu.Unlock()
+			if m.cases != nil {
+				if err := m.cases.invalidateConfirmation(&msg); err != nil {
+					m.alert(s, &msg, "no se pudo actualizar la revisión de la edición")
+				}
+			}
+		}
+		if noPayload {
+			return
+		}
 		// Recover identity only: never replay old content as a new edit.
 		before := event.BeforeUpdate
-		if before == nil || before.Author == nil {
+		if before == nil || before.Author == nil || before.Author.ID == "" {
 			if reader, ok := s.(interface {
 				ChannelMessage(string, string, ...discordgo.RequestOption) (*discordgo.Message, error)
 			}); ok && validID(msg.ChannelID) && validID(msg.ID) && validID(msg.GuildID) {
@@ -80,7 +97,7 @@ func (m *Manager) AnalyzeMessageEdit(s BotSession, event *discordgo.MessageUpdat
 				}
 			}
 		}
-		if before == nil || before.Author == nil || before.ID != msg.ID || before.ChannelID != msg.ChannelID || before.GuildID != msg.GuildID {
+		if before == nil || before.Author == nil || before.Author.ID == "" || before.ID != msg.ID || before.ChannelID != msg.ChannelID || before.GuildID != msg.GuildID {
 			if msg.GuildID != "" {
 				m.alert(s, &msg, "edición parcial sin identidad verificable")
 			}
@@ -131,9 +148,23 @@ func (m *Manager) analyze(s BotSession, msg *discordgo.Message, edit, partial bo
 	var last time.Time
 	d := m.evaluateText(msg)
 	risk := m.textRisk(msg, now)
-	incomplete := d.reason == ruleFailure || risk == riskUnavailable
+	cfg := m.ConfigFor(msg.GuildID)
+	reason := "Posible estafa · texto"
+	failure := ""
+	if d.reason == ruleFailure || risk == riskUnavailable {
+		failure = ruleFailure
+	}
+	if cfg.SemanticDetection {
+		if hit, failed := m.semanticReview(msg.GuildID, msg.Content); failed {
+			failure = semanticFailure
+		} else if hit {
+			reason = "Posible estafa · texto (semántica)"
+			risk = reviewThreshold
+		}
+	}
+	incomplete := failure != ""
 	if incomplete {
-		m.alert(s, msg, ruleFailure)
+		m.alert(s, msg, failure)
 		partial = true
 		risk = reviewThreshold
 	}
@@ -158,11 +189,11 @@ func (m *Manager) analyze(s BotSession, msg *discordgo.Message, edit, partial bo
 		m.TakeAction(s, msg, d.reason, d.detail, d.timeout, nil)
 	}
 	if countImageAttachments(msg.Attachments) > 0 {
-		m.analyzeImages(s, msg, imagePolicy{cfg: m.ConfigFor(msg.GuildID), risk: risk, acted: d.reason != "", textFailed: incomplete, revision: now.Add(5 * time.Minute), legacy: !partial && legacyImageAction(msg, edit, last, now)})
+		m.analyzeImages(s, msg, imagePolicy{cfg: cfg, risk: risk, acted: d.reason != "", textFailure: failure, revision: now.Add(5 * time.Minute), legacy: !partial && legacyImageAction(msg, edit, last, now)})
 	} else if incomplete {
-		m.review(nil, msg, ruleFailure, true)
+		m.review(nil, msg, failure, true)
 	} else if d.reason == "" && risk >= reviewThreshold {
-		m.review(s, msg, "Posible estafa · texto", true)
+		m.review(s, msg, reason, true)
 	}
 }
 func (m *Manager) acceptEvent(messageKey, key string, now time.Time) bool {

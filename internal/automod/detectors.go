@@ -54,6 +54,11 @@ func (m *Manager) loadDetectors() {
 	if m.ocr == nil {
 		log.Print("OCR no disponible: se requiere tesseract con spa y eng")
 	}
+	if model, err := newSemanticModel(); err != nil {
+		log.Printf("Clasificación semántica no disponible: %v", err)
+	} else {
+		m.semantic = model
+	}
 	m.loadReputation()
 }
 

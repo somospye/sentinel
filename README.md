@@ -66,7 +66,7 @@ Las publicaciones y ediciones se revisan con la misma política de detección. L
 uv run --python 3.12 scripts/prepare-moderation.py
 ```
 
-El script descarga y comprueba los pesos de ViT y CLIP y genera los prototipos locales. No sustituye el modelo de referencias de estafas ni ONNX Runtime. Para OCR fuera de Docker instala Tesseract con `spa` y `eng`. Comprueba `/moderacion estado`, empieza en modo revisión y consulta [la guía de operación](CASES-OPERATIONS.md#moderación-y-cobertura) para activar categorías, añadir dominios y entender los límites de los indicadores.
+El script descarga y comprueba los pesos de ViT, CLIP y MiniLM multilingüe y genera los prototipos locales. No sustituye el modelo de referencias de estafas ni ONNX Runtime. Para OCR fuera de Docker instala Tesseract con `spa` y `eng`. Activa la revisión semántica local de mensajes con `/config ajustar semantica:True`; añade `ocr:True` para analizar también el texto de las imágenes. Comprueba `/moderacion estado`, empieza en modo revisión y consulta [la guía de operación](CASES-OPERATIONS.md#moderación-y-cobertura) para activar categorías, añadir dominios y entender los límites de los indicadores.
 
 ## Contribuir
 
