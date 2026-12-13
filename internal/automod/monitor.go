@@ -80,8 +80,15 @@ func (m *Manager) alert(s BotSession, msg *discordgo.Message, why string) {
 			c.alerts[why] = now.Add(5 * time.Minute)
 		}
 	})
-	if send {
-		m.imageUnanalysed(s, msg, why)
+	if !send {
+		return
+	}
+	detail := fmt.Sprintf("Aviso de moderación: %s (mensaje %s, canal %s)", why, msg.ID, msg.ChannelID)
+	fmt.Println(detail)
+	if channel := m.GetLogChannel(msg.GuildID); s != nil && channel != "" {
+		if _, err := s.ChannelMessageSendComplex(channel, &discordgo.MessageSend{Content: detail}); err != nil {
+			fmt.Printf("Error enviando aviso de moderación: %v\n", err)
+		}
 	}
 }
 

@@ -29,7 +29,7 @@ func TestAnalyzeMessageAtImageCapacityNotifiesWithoutSanction(t *testing.T) {
 	}
 	s := &actionSession{}
 	m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: msg})
-	if s.sends != 1 || s.noticeChannel != "staff" || s.notice == nil || !strings.Contains(s.notice.Content, "Imagen no analizada: capacidad agotada") {
+	if s.sends != 1 || s.noticeChannel != "staff" || s.notice == nil || !strings.Contains(s.notice.Content, "Aviso de moderación: capacidad agotada") {
 		t.Errorf("expected one capacity notice in staff, got sends=%d channel=%q notice=%+v", s.sends, s.noticeChannel, s.notice)
 	}
 	if s.deletes != 0 || s.timeouts != 0 || s.kicks != 0 {
@@ -65,7 +65,7 @@ func TestMissingNSFWModelWarnsWithoutDisablingTextModeration(t *testing.T) {
 	defer server.Close()
 	m := &Manager{
 		GuildConfig: map[string]*Config{"2": {NSFWDetection: true, LogChannelID: "staff"}},
-		Scanner:     fixtureScanner{}, SpamFilters: SpamFilterList,
+		Scanner:     fixtureScanner{}, SpamFilters: SpamFilterList, cases: NewCaseStore(t.TempDir()),
 		messageHistory: make(map[string][]messageEntry),
 	}
 	s := &actionSession{}
@@ -75,7 +75,7 @@ func TestMissingNSFWModelWarnsWithoutDisablingTextModeration(t *testing.T) {
 		Attachments: []*discordgo.MessageAttachment{{ContentType: "image/png", URL: server.URL}},
 	}})
 	m.imageJobs.active.Wait()
-	if s.sends != 1 || s.noticeChannel != "staff" || s.notice == nil || !strings.Contains(s.notice.Content, "Imagen no analizada: modelo NSFW no disponible") {
+	if s.sends != 1 || s.noticeChannel != "staff" || s.notice == nil || !strings.Contains(s.notice.Content, "Aviso de moderación: modelo NSFW no disponible") {
 		t.Fatalf("expected one missing-model notice in staff, got sends=%d channel=%q notice=%+v", s.sends, s.noticeChannel, s.notice)
 	}
 	if s.deletes != 0 || s.timeouts != 0 || s.kicks != 0 {

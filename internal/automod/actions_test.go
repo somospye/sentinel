@@ -89,7 +89,7 @@ func TestTakeActionDoesNotRepeatAppliedSanctionsAfterNoticeFailure(t *testing.T)
 		t.Fatalf("reopened case: %+v; want both actions applied until %v", c.MessageActions, s.timeoutUntil)
 	}
 	reopened.TakeAction(s, msg, "Spam", "", time.Minute, nil)
-	if s.deletes != 1 || s.timeouts != 1 {
+	if s.deletes != 1 || s.timeouts != 1 || s.sends != 1 {
 		t.Fatalf("after redelivery: deletes=%d timeouts=%d; want one each", s.deletes, s.timeouts)
 	}
 }
@@ -131,13 +131,15 @@ func TestKickAndPurgePersistsKickFailure(t *testing.T) {
 }
 
 func TestKickFailureAndIncompletePurge(t *testing.T) {
-	m := &Manager{GuildConfig: map[string]*Config{"g": {LogChannelID: "log"}}}
-	msg := &discordgo.Message{ID: "m", GuildID: "g", ChannelID: "c", Author: &discordgo.User{ID: "u"}}
+	m := coverageManager(t)
+	m.GuildConfig["2"].LogChannelID = "log"
+	msg := coverageMessage("")
 	s := &actionSession{kickErr: errors.New("kick")}
 	got := m.KickAndPurge(s, msg, "Scam", "", nil)
 	if !strings.Contains(got.Summary, "Expulsión no aplicada") || !strings.Contains(got.Summary, "Purga no intentada") || s.sends != 1 {
 		t.Fatal(got)
 	}
+	msg.ID = "6"
 	s = &actionSession{messagesErr: errors.New("fetch")}
 	got = m.KickAndPurge(s, msg, "Scam", "", nil)
 	if !strings.Contains(got.Summary, "Expulsión aplicada") || !strings.Contains(got.Summary, "Purga incompleta") {

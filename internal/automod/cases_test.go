@@ -208,6 +208,46 @@ func TestEditAfterFailedDeleteKeepsPreviousSanctions(t *testing.T) {
 	}
 }
 
+func TestCaseStoreFailureAlertsWithoutSanction(t *testing.T) {
+	for _, mode := range []string{"action", "review", "action with image"} {
+		t.Run(mode, func(t *testing.T) {
+			m := coverageManager(t)
+			m.configPath = filepath.Join(t.TempDir(), "config.json")
+			m.GuildConfig["2"].LogChannelID = "staff"
+			lock := filepath.Join(m.cases.dir, "2.lock")
+			if err := os.WriteFile(lock, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			msg := coverageMessage("")
+			msg.Content = "comparte tu contraseña"
+			if mode != "review" {
+				msg.Mentions = make([]*discordgo.User, 6)
+			}
+			if mode != "action with image" {
+				msg.Attachments = nil
+			}
+			s := &actionSession{}
+			m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: msg})
+			m.imageJobs.stop()
+			if s.deletes+s.kicks+s.timeouts != 0 || s.sends < 1 || s.noticeChannel != "staff" {
+				t.Fatalf("lost alert or sanctioned: %+v", s)
+			}
+			if mode != "action with image" {
+				return
+			}
+			m.recoverReviews() // store still locked: keep the journal
+			if err := os.Remove(lock); err != nil {
+				t.Fatal(err)
+			}
+			m.recoverReviews()
+			c, err := m.GetCase("2", "1")
+			if err != nil || !c.ReviewOnly || c.Status != "pending" {
+				t.Fatalf("recovery: %+v %v", c, err)
+			}
+		})
+	}
+}
+
 func TestInvalidGuildID(t *testing.T) {
 	s := NewCaseStore(t.TempDir())
 	if _, err := s.List("../escape", "", false); err == nil {

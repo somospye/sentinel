@@ -3,7 +3,6 @@ package automod
 import (
 	"crypto/sha256"
 	"encoding/binary"
-	"fmt"
 	"image"
 	"image/draw"
 	"os"
@@ -160,11 +159,11 @@ func (m *Manager) infer(guild string, img image.Image, cfg Config) scan {
 }
 
 type imagePolicy struct {
-	cfg           Config
-	risk          int
-	acted, legacy bool
-	textFailure   string
-	revision      time.Time
+	cfg                             Config
+	risk                            int
+	textAction, storeFailed, legacy bool
+	textFailure                     string
+	revision                        time.Time
 }
 
 func (m *Manager) analyzeImages(s BotSession, msg *discordgo.Message, policy imagePolicy) {
@@ -185,7 +184,7 @@ func (m *Manager) analyzeImages(s BotSession, msg *discordgo.Message, policy ima
 	}
 	finish := func(results []scan) {
 		if !m.resolve(s, meta, policy, results) {
-			if m.cases != nil {
+			if m.cases != nil && !policy.textAction {
 				m.alert(s, meta, "no se pudo guardar la revisión")
 			}
 		} else if path != "" {
@@ -247,8 +246,8 @@ func (m *Manager) resolve(s BotSession, msg *discordgo.Message, policy imagePoli
 	if failure != "" {
 		m.alert(s, msg, failure)
 	}
-	if policy.acted {
-		return true
+	if policy.textAction {
+		return !policy.storeFailed
 	}
 	m.mu.RLock()
 	current := m.seen["latest:"+msg.GuildID+":"+msg.ID] == policy.revision
@@ -262,11 +261,11 @@ func (m *Manager) resolve(s BotSession, msg *discordgo.Message, policy imagePoli
 		if manual || cfg.ReviewImages {
 			return m.review(s, msg, ScamImageReason, manual)
 		}
-		m.HandleScam(s, msg, ScamImageReason, "", nil)
+		return m.HandleScam(s, msg, ScamImageReason, "", nil)
 	case failure != "":
 		return m.review(nil, msg, "ERROR · análisis incompleto: "+failure, true)
 	case sexual && !manual && !cfg.ReviewSexual:
-		m.TakeAction(s, msg, "Contenido NSFW", "", 7*24*time.Hour, nil)
+		return !m.TakeAction(s, msg, "Contenido NSFW", "", 7*24*time.Hour, nil).storeFailed
 	case graphic != "":
 		return m.review(s, msg, graphic+" · revisión visual", true)
 	case sexual || ambiguous:
@@ -276,12 +275,4 @@ func (m *Manager) resolve(s BotSession, msg *discordgo.Message, policy imagePoli
 	default:
 		return true
 	}
-	if m.cases == nil {
-		return true
-	}
-	_, err := m.GetCase(msg.GuildID, msg.ID)
-	if err != nil {
-		fmt.Printf("No se pudo verificar el caso: %v\n", err)
-	}
-	return err == nil
 }

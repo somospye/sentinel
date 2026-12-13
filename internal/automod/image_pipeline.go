@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-
-	"github.com/bwmarrin/discordgo"
 )
 
 // imageJobs coordinates both inference and reference creation with shutdown.
@@ -53,20 +51,6 @@ func (m *Manager) CloseImages() {
 	}
 	if m.NSFW != nil {
 		m.NSFW.Close()
-	}
-}
-
-func (m *Manager) imageUnanalysed(s BotSession, msg *discordgo.Message, why string) {
-	prefix := "Imagen no analizada"
-	if why == ruleFailure || why == semanticFailure || strings.Contains(why, "edición") {
-		prefix = "Análisis incompleto"
-	}
-	detail := fmt.Sprintf("%s: %s (mensaje %s, canal %s)", prefix, why, msg.ID, msg.ChannelID)
-	fmt.Println(detail)
-	if channel := m.GetLogChannel(msg.GuildID); s != nil && channel != "" {
-		if _, err := s.ChannelMessageSendComplex(channel, &discordgo.MessageSend{Content: detail}); err != nil {
-			fmt.Printf("Error registrando imagen no analizada: %v\n", err)
-		}
 	}
 }
 

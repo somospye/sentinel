@@ -206,36 +206,22 @@ func (cs *CaseStore) transition(guild, id, from, to, reviewer string, result Act
 }
 
 // Claim before Discord: after a crash we cannot infer whether the remote call ran.
-func (m *Manager) startAction(msg *discordgo.Message, reason string) bool {
-	if m.cases == nil {
-		return true
-	}
+func (m *Manager) startAction(s BotSession, msg *discordgo.Message, reason string) error {
 	err := m.cases.create(Case{ID: msg.ID, ChannelID: msg.ChannelID, GuildID: msg.GuildID, UserID: msg.Author.ID, Reason: reason, Status: "executing", Result: "Acción en curso; comprobar en Discord si se interrumpe"})
-	if err != nil {
+	if err != nil && !errors.Is(err, errDuplicateCase) {
 		fmt.Printf("Acción no iniciada: %v\n", err)
+		m.alert(s, msg, "no se pudo abrir el caso; no se aplicaron sanciones")
 	}
-	return err == nil
+	return err
 }
-func (m *Manager) actionCase(guildID, msgID string, result ActionResult) string {
-	if m.cases == nil {
-		return ""
-	}
-	err := m.cases.transition(guildID, msgID, "executing", "closed", "", result)
-	if err != nil {
-		fmt.Printf("Error guardando caso: %v\n", err)
-		return ""
-	}
-	return msgID
-}
-func (m *Manager) HandleScam(s BotSession, msg *discordgo.Message, reason, detail string, crop []byte) {
+func (m *Manager) HandleScam(s BotSession, msg *discordgo.Message, reason, detail string, crop []byte) bool {
 	if msg == nil || msg.Author == nil {
-		return
+		return false
 	}
 	if !m.ConfigFor(msg.GuildID).ReviewImages {
-		m.KickAndPurge(s, msg, reason, detail, crop)
-		return
+		return !m.KickAndPurge(s, msg, reason, detail, crop).storeFailed
 	}
-	m.review(s, msg, reason, false)
+	return m.review(s, msg, reason, false)
 }
 func (m *Manager) review(s BotSession, msg *discordgo.Message, reason string, manual bool) bool {
 	if m.cases == nil {
@@ -251,6 +237,9 @@ func (m *Manager) review(s BotSession, msg *discordgo.Message, reason string, ma
 			return true
 		}
 		fmt.Printf("Error guardando caso: %v\n", err)
+		if s != nil {
+			m.alert(s, msg, "no se pudo guardar la revisión")
+		}
 		return false
 	}
 	if s != nil {

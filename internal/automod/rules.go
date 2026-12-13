@@ -179,13 +179,16 @@ func (m *Manager) analyze(s BotSession, msg *discordgo.Message, edit, partial bo
 		}
 	}
 	m.recordText(msg.GuildID, edit, d.reason != "" || risk >= reviewThreshold)
+	var action ActionResult
 	if d.reason != "" {
-		m.TakeAction(s, msg, d.reason, d.detail, d.timeout, nil)
+		action = m.TakeAction(s, msg, d.reason, d.detail, d.timeout, nil)
 	}
 	if countImageAttachments(msg.Attachments) > 0 {
-		m.analyzeImages(s, msg, imagePolicy{cfg: cfg, risk: risk, acted: d.reason != "", textFailure: failure, revision: now.Add(5 * time.Minute), legacy: !partial && legacyImageAction(msg, edit, now)})
+		m.analyzeImages(s, msg, imagePolicy{cfg: cfg, risk: risk, textAction: d.reason != "", storeFailed: action.storeFailed, textFailure: failure, revision: now.Add(5 * time.Minute), legacy: !partial && legacyImageAction(msg, edit, now)})
 	} else if incomplete {
-		m.review(nil, msg, failure, true)
+		if !m.review(nil, msg, failure, true) {
+			m.alert(s, msg, "no se pudo guardar la revisión")
+		}
 	} else if d.reason == "" && risk >= reviewThreshold {
 		m.review(s, msg, reason, true)
 	}
