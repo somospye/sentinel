@@ -142,6 +142,8 @@ func TestConfirmCaseDeniesRevokedKickPermission(t *testing.T) {
 	revoked := false
 	s.Client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		switch {
+		case strings.HasSuffix(r.URL.Path, "/users/@me"), strings.HasSuffix(r.URL.Path, "/members/9"):
+			t.Fatal("opening a case or denying access should not query the bot's roles")
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/members/4"):
 			w := httptest.NewRecorder()
 			w.WriteString(`{"roles":["30"]}`) // Known target role below the bot and moderator.

@@ -2,11 +2,13 @@ package main
 
 import (
 	"fmt"
-	"github.com/bwmarrin/discordgo"
 	"log"
-	"sentinel/internal/automod"
 	"strconv"
 	"strings"
+
+	"sentinel/internal/automod"
+
+	"github.com/bwmarrin/discordgo"
 )
 
 var casesCommand = &discordgo.ApplicationCommand{Name: "casos", Description: "Buscar y revisar casos de moderación", Options: []*discordgo.ApplicationCommandOption{
@@ -27,26 +29,19 @@ func caseReply(s *discordgo.Session, i *discordgo.InteractionCreate, text string
 }
 
 // Fetch guild, roles and members from REST; interaction role snapshots may be stale.
-func caseAccess(s *discordgo.Session, guild, actor, target string) error {
+func caseAccess(s *discordgo.Session, guild, actor, target string) string {
+	const unavailable = "no se pudieron verificar los permisos en Discord"
 	g, e := s.Guild(guild)
 	if e != nil {
-		return e
+		return unavailable
 	}
 	roles, e := s.GuildRoles(guild)
 	if e != nil {
-		return e
+		return unavailable
 	}
 	a, e := s.GuildMember(guild, actor)
 	if e != nil {
-		return e
-	}
-	bot, e := s.User("@me")
-	if e != nil {
-		return e
-	}
-	b, e := s.GuildMember(guild, bot.ID)
-	if e != nil {
-		return e
+		return unavailable
 	}
 	rolemap := map[string]*discordgo.Role{}
 	for _, r := range roles {
@@ -67,18 +62,29 @@ func caseAccess(s *discordgo.Session, guild, actor, target string) error {
 	can := func(m *discordgo.Member, id string) bool {
 		return id == g.OwnerID || perms(m)&(discordgo.PermissionAdministrator|discordgo.PermissionKickMembers) != 0
 	}
-	if !can(a, actor) || (target != "" && !can(b, bot.ID)) {
-		return fmt.Errorf("faltan permisos actuales de expulsión")
+	if !can(a, actor) {
+		return "faltan permisos actuales de expulsión"
 	}
 	if target == "" {
-		return nil
+		return ""
+	}
+	bot, e := s.User("@me")
+	if e != nil {
+		return unavailable
+	}
+	b, e := s.GuildMember(guild, bot.ID)
+	if e != nil {
+		return unavailable
+	}
+	if !can(b, bot.ID) {
+		return "al bot le falta permiso para expulsar"
 	}
 	if target == g.OwnerID || target == actor || target == bot.ID {
-		return fmt.Errorf("objetivo protegido")
+		return "objetivo protegido"
 	}
 	t, e := s.GuildMember(guild, target)
 	if e != nil {
-		return e
+		return unavailable
 	}
 	highest := func(m *discordgo.Member) *discordgo.Role {
 		top := rolemap[guild]
@@ -98,13 +104,14 @@ func caseAccess(s *discordgo.Session, guild, actor, target string) error {
 	}
 	actorRole, botRole, targetRole := highest(a), highest(b), highest(t)
 	if actorRole == nil || botRole == nil || targetRole == nil {
-		return fmt.Errorf("no se pudo verificar la jerarquía de roles; vuelve a revisar el caso")
+		return "no se pudo verificar la jerarquía de roles; vuelve a revisar el caso"
 	}
 	if (actor != g.OwnerID && actorRole.Position <= targetRole.Position) || botRole.Position <= targetRole.Position {
-		return fmt.Errorf("jerarquía insuficiente")
+		return "jerarquía insuficiente"
 	}
-	return nil
+	return ""
 }
+
 func handleCases(s *discordgo.Session, i *discordgo.InteractionCreate, m *automod.Manager) {
 	if err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseDeferredChannelMessageWithSource, Data: &discordgo.InteractionResponseData{Flags: discordgo.MessageFlagsEphemeral}}); err != nil {
 		log.Printf("Acuse de casos: %v", err)
@@ -115,8 +122,8 @@ func handleCases(s *discordgo.Session, i *discordgo.InteractionCreate, m *automo
 		return
 	}
 	actor := i.Member.User.ID
-	if err := caseAccess(s, i.GuildID, actor, ""); err != nil {
-		caseReply(s, i, "Acceso denegado o no se pudieron verificar permisos.", nil)
+	if denial := caseAccess(s, i.GuildID, actor, ""); denial != "" {
+		caseReply(s, i, "Acceso denegado: "+denial+".", nil)
 		return
 	}
 	if i.Type == discordgo.InteractionApplicationCommand && i.ApplicationCommandData().Name == "moderacion" {
@@ -163,46 +170,7 @@ func handleCases(s *discordgo.Session, i *discordgo.InteractionCreate, m *automo
 		return
 	}
 	if action == "pendientes" || action == "usuario" {
-		prefix, title := "case:pendientes:", "Pendientes"
-		if action == "usuario" {
-			if user == "" {
-				caseReply(s, i, "Elige un miembro con `/casos usuario`.", nil)
-				return
-			}
-			prefix, title = "case:usuario:"+user+":", "Historial de `"+user+"`"
-		}
-		list, err := m.ListCases(i.GuildID, user, action == "pendientes")
-		if err != nil {
-			caseReply(s, i, "Error leyendo casos: "+err.Error(), nil)
-			return
-		}
-		const pageSize = 20
-		last := max(0, len(list)-1) / pageSize
-		page = min(page, last) // La cola puede reducirse mientras se revisa.
-		var lines []string
-		if last > 0 {
-			lines = append(lines, fmt.Sprintf("%s · Página %d de %d", title, page+1, last+1))
-		}
-		start := page * pageSize
-		var options []discordgo.SelectMenuOption
-		for _, c := range list[start:min(start+pageSize, len(list))] {
-			options = append(options, discordgo.SelectMenuOption{Label: "Caso " + c.ID, Value: c.ID, Description: c.Reason})
-			lines = append(lines, fmt.Sprintf("`%s` · `%s` · %s", c.ID, c.UserID, caseStatus[c.Status]))
-		}
-		if len(lines) == 0 {
-			lines = []string{"Sin resultados."}
-		}
-		var rows []discordgo.MessageComponent
-		if len(options) > 0 {
-			rows = []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{CustomID: "case:choose:list", Placeholder: "Ver caso", Options: options, MaxValues: 1}}}}
-		}
-		if last > 0 {
-			rows = append(rows, discordgo.ActionsRow{Components: []discordgo.MessageComponent{
-				discordgo.Button{Label: "Anterior", CustomID: prefix + strconv.Itoa(page-1), Style: discordgo.SecondaryButton, Disabled: page == 0},
-				discordgo.Button{Label: "Siguiente", CustomID: prefix + strconv.Itoa(page+1), Style: discordgo.SecondaryButton, Disabled: page == last},
-			}})
-		}
-		caseReply(s, i, strings.Join(lines, "\n"), rows)
+		showCasePage(s, i, m, action, user, page)
 		return
 	}
 	c, err := m.GetCase(i.GuildID, id)
@@ -214,17 +182,18 @@ func handleCases(s *discordgo.Session, i *discordgo.InteractionCreate, m *automo
 	case "discard":
 		err = m.DiscardCase(i.GuildID, id, actor)
 		if err != nil {
-			caseReply(s, i, "No se pudo descartar: "+err.Error(), nil)
+			log.Printf("Descartar caso %s: %v", id, err)
+			caseReply(s, i, "No se pudo descartar. Vuelve a abrir el caso para ver su estado.", nil)
 		} else {
 			caseReply(s, i, "Caso descartado.", nil)
 		}
 		return
 	case "confirm":
-		if err = caseAccess(s, i.GuildID, actor, c.UserID); err == nil {
-			err = m.ConfirmCase(s, i.GuildID, id, actor)
-		}
-		if err != nil {
-			caseReply(s, i, "No se pudo confirmar: "+err.Error(), nil)
+		if denial := caseAccess(s, i.GuildID, actor, c.UserID); denial != "" {
+			caseReply(s, i, "Acceso denegado: "+denial+".", nil)
+		} else if err = m.ConfirmCase(s, i.GuildID, id, actor); err != nil {
+			log.Printf("Confirmar caso %s: %v", id, err)
+			caseReply(s, i, "No se pudo confirmar el resultado. Revisa el caso y el miembro en Discord antes de repetir la acción.", nil)
 		} else {
 			caseReply(s, i, "Kick aplicado; no se purgaron mensajes.", nil)
 		}
@@ -234,6 +203,55 @@ func handleCases(s *discordgo.Session, i *discordgo.InteractionCreate, m *automo
 		caseReply(s, i, "Acción desconocida.", nil)
 		return
 	}
+	showCase(s, i, c)
+}
+
+func showCasePage(s *discordgo.Session, i *discordgo.InteractionCreate, m *automod.Manager, action, user string, page int) {
+	prefix, title := "case:pendientes:", "Pendientes"
+	if action == "usuario" {
+		if user == "" {
+			caseReply(s, i, "Elige un miembro con `/casos usuario`.", nil)
+			return
+		}
+		prefix, title = "case:usuario:"+user+":", "Historial de `"+user+"`"
+	}
+	list, err := m.ListCases(i.GuildID, user, action == "pendientes")
+	if err != nil {
+		log.Printf("Leer casos: %v", err)
+		caseReply(s, i, "No se pudo leer la lista de casos. Avisa a quien mantiene el bot.", nil)
+		return
+	}
+	const pageSize = 20
+	last := max(0, len(list)-1) / pageSize
+	page = min(page, last) // La cola puede reducirse mientras se revisa.
+	var lines []string
+	if last > 0 {
+		lines = append(lines, fmt.Sprintf("%s · Página %d de %d", title, page+1, last+1))
+	}
+	start := page * pageSize
+	var options []discordgo.SelectMenuOption
+	for _, c := range list[start:min(start+pageSize, len(list))] {
+		reason := []rune(c.Reason)
+		options = append(options, discordgo.SelectMenuOption{Label: "Caso " + c.ID, Value: c.ID, Description: string(reason[:min(100, len(reason))])})
+		lines = append(lines, fmt.Sprintf("`%s` · `%s` · %s", c.ID, c.UserID, caseStatus[c.Status]))
+	}
+	if len(lines) == 0 {
+		lines = []string{"Sin resultados."}
+	}
+	var rows []discordgo.MessageComponent
+	if len(options) > 0 {
+		rows = []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{CustomID: "case:choose:list", Placeholder: "Ver caso", Options: options, MaxValues: 1}}}}
+	}
+	if last > 0 {
+		rows = append(rows, discordgo.ActionsRow{Components: []discordgo.MessageComponent{
+			discordgo.Button{Label: "Anterior", CustomID: prefix + strconv.Itoa(page-1), Style: discordgo.SecondaryButton, Disabled: page == 0},
+			discordgo.Button{Label: "Siguiente", CustomID: prefix + strconv.Itoa(page+1), Style: discordgo.SecondaryButton, Disabled: page == last},
+		}})
+	}
+	caseReply(s, i, strings.Join(lines, "\n"), rows)
+}
+
+func showCase(s *discordgo.Session, i *discordgo.InteractionCreate, c automod.Case) {
 	var components []discordgo.MessageComponent
 	if c.Status == "pending" {
 		if c.ChannelID != "" {
