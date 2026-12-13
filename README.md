@@ -58,6 +58,16 @@ Activa el intent **Message Content** en el portal de Discord. Concede al bot sol
 
 En un servidor de pruebas, abre `/config estado`, elige el canal y confirma **Probar envío**. Con `/config ajustar revisar-imagenes:True` las coincidencias de scam pasan a revisión sin sancionar. La política anterior de expulsión y limpieza se conserva si no eliges revisión. `/casos pendientes` y `/casos usuario` permiten revisar o buscar sin volver a publicar el contenido. Antes de activar una política, comprueba el flujo con un moderador sin darle instrucciones y ensaya los fallos de permisos y reinicio. Restaurar archivos no recupera mensajes ni revierte expulsiones.
 
+### Moderación de texto e imágenes
+
+Las publicaciones y ediciones se revisan con la misma política de detección. Las nuevas señales de riesgo solicitan revisión humana, no expulsiones automáticas. Para preparar los modelos opcionales, desde la raíz **antes de construir o iniciar el bot**:
+
+```sh
+uv run --python 3.12 scripts/prepare-moderation.py
+```
+
+El script descarga y comprueba los pesos de ViT y CLIP y genera los prototipos locales. No sustituye el modelo de referencias de estafas ni ONNX Runtime. Para OCR fuera de Docker instala Tesseract con `spa` y `eng`. Comprueba `/moderacion estado`, empieza en modo revisión y consulta [la guía de operación](CASES-OPERATIONS.md#moderación-y-cobertura) para activar categorías, añadir dominios y entender los límites de los indicadores.
+
 ## Contribuir
 
 ¡Las contribuciones son bienvenidas! Si quieres ayudar a mejorar Sentinel, revisa nuestra [Guía de Contribución](./contributing.md).

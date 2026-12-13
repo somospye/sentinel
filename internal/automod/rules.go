@@ -4,8 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"github.com/bwmarrin/discordgo"
-	"github.com/dlclark/regexp2"
-	"log"
+
 	"os"
 	"slices"
 	"time"
@@ -16,18 +15,14 @@ type textDecision struct {
 	timeout        time.Duration
 }
 
-func matches(re *regexp2.Regexp, text string) bool {
-	ok, err := re.MatchString(text)
-	if err != nil {
-		log.Print("Regla no evaluada: se agotó el tiempo")
-		return false
-	}
-	return ok
-}
+const ruleFailure = "ERROR · regla de texto no evaluada"
+
 func (m *Manager) evaluateText(msg *discordgo.Message) textDecision {
 	if msg.Content != "" {
 		for _, r := range m.SpamFilters {
-			if matches(r.Filter, msg.Content) {
+			if ok, err := r.Filter.MatchString(msg.Content); err != nil {
+				return textDecision{reason: ruleFailure}
+			} else if ok {
 				var dur time.Duration
 				if r.Mute {
 					dur = 7 * 24 * time.Hour
@@ -36,7 +31,9 @@ func (m *Manager) evaluateText(msg *discordgo.Message) textDecision {
 			}
 		}
 		for _, r := range m.ScamFilters {
-			if matches(r, msg.Content) {
+			if ok, err := r.MatchString(msg.Content); err != nil {
+				return textDecision{reason: ruleFailure}
+			} else if ok {
 				return textDecision{"Scam Phrase Filter", "Posible estafa en el texto.", 0}
 			}
 		}
@@ -48,64 +45,127 @@ func (m *Manager) evaluateText(msg *discordgo.Message) textDecision {
 }
 func (m *Manager) AnalyzeMessage(s BotSession, event *discordgo.MessageCreate) {
 	if event != nil {
-		m.analyze(s, event.Message, false)
+		m.analyze(s, event.Message, false, false)
 	}
 }
 func (m *Manager) AnalyzeMessageEdit(s BotSession, event *discordgo.MessageUpdate) {
-	if event != nil {
-		m.analyze(s, event.Message, true)
+	if event == nil || event.Message == nil {
+		return
 	}
+	msg := *event.Message
+	if msg.Content == "" && msg.Attachments == nil && msg.Mentions == nil {
+		return
+	}
+	partial := msg.Author == nil
+	if partial {
+		// Recover identity only: never replay old content as a new edit.
+		before := event.BeforeUpdate
+		if before == nil || before.Author == nil {
+			if reader, ok := s.(interface {
+				ChannelMessage(string, string, ...discordgo.RequestOption) (*discordgo.Message, error)
+			}); ok && validID(msg.ChannelID) && validID(msg.ID) && validID(msg.GuildID) {
+				fetched, err := reader.ChannelMessage(msg.ChannelID, msg.ID)
+				if err == nil && fetched != nil {
+					copyMsg := *fetched
+					before = &copyMsg
+					if before.GuildID == "" {
+						if channels, ok := s.(interface {
+							Channel(string, ...discordgo.RequestOption) (*discordgo.Channel, error)
+						}); ok {
+							if channel, e := channels.Channel(msg.ChannelID); e == nil && channel != nil && channel.ID == msg.ChannelID {
+								before.GuildID = channel.GuildID
+							}
+						}
+					}
+				}
+			}
+		}
+		if before == nil || before.Author == nil || before.ID != msg.ID || before.ChannelID != msg.ChannelID || before.GuildID != msg.GuildID {
+			if msg.GuildID != "" {
+				m.alert(s, &msg, "edición parcial sin identidad verificable")
+			}
+			return
+		}
+		msg.Author = before.Author
+		if msg.Member == nil {
+			msg.Member = before.Member
+		}
+	}
+	m.analyze(s, &msg, true, partial)
 }
-func (m *Manager) analyze(s BotSession, msg *discordgo.Message, edit bool) {
+func (m *Manager) analyze(s BotSession, msg *discordgo.Message, edit, partial bool) {
 	if msg == nil || msg.Author == nil || msg.Author.Bot || msg.GuildID == "" || (msg.Member != nil && slices.Contains(msg.Member.Roles, os.Getenv("ADMIN_ID"))) {
 		return
 	}
 	if edit && msg.Content == "" && msg.Attachments == nil && msg.Mentions == nil {
 		return
 	}
-	key := msg.GuildID + ":" + msg.ID
+	messageKey := msg.GuildID + ":" + msg.ID
+	key := messageKey
 	if edit {
 		h := sha256.New()
 		fmt.Fprintf(h, "%v:%s", msg.EditedTimestamp, msg.Content)
 		for _, a := range msg.Attachments {
 			if a != nil {
-				fmt.Fprintf(h, ":%s", a.ID)
+				fmt.Fprintf(h, ":%s:%s:%s:%s", a.ID, a.Filename, a.ContentType, a.URL)
+			}
+		}
+		for _, u := range msg.Mentions {
+			if u != nil {
+				fmt.Fprintf(h, ":@%s", u.ID)
 			}
 		}
 		key += fmt.Sprintf(":%x", h.Sum(nil))
 	}
 	now := time.Now()
-	if !m.acceptEvent(key, now) {
+	if !m.acceptEvent(messageKey, key, now) {
 		return
 	}
-	// Check content before frequency and attachments. An edit is not another post.
+	if edit && m.cases != nil {
+		if err := m.cases.invalidateConfirmation(msg); err != nil {
+			m.alert(s, msg, "no se pudo actualizar la revisión de la edición")
+			partial = true
+		}
+	}
+	// Count a post once, but check every accepted revision and every image.
+	var last time.Time
 	d := m.evaluateText(msg)
+	risk := m.textRisk(msg, now)
+	incomplete := d.reason == ruleFailure || risk == riskUnavailable
+	if incomplete {
+		m.alert(s, msg, ruleFailure)
+		partial = true
+		risk = reviewThreshold
+	}
+	if partial && d.reason != "" {
+		d = textDecision{}
+		risk = reviewThreshold
+	}
+	if d.reason == "" && !edit && !incomplete {
+		if m.isSpamming(msg.GuildID, msg.Author.ID, msg.Content, now) {
+			d = textDecision{"Spam", "Enviando mensajes demasiado rápido.", 5 * time.Minute}
+		} else {
+			m.mu.Lock()
+			actor := msg.GuildID + ":" + msg.Author.ID
+			last = m.LastActivity[actor]
+			m.LastActivity[actor] = now
+			m.activityDirty = true
+			m.mu.Unlock()
+		}
+	}
+	m.recordText(msg.GuildID, edit, d.reason != "" || risk >= reviewThreshold)
 	if d.reason != "" {
 		m.TakeAction(s, msg, d.reason, d.detail, d.timeout, nil)
-		return
 	}
-	if edit {
-		if countImageAttachments(msg.Attachments) >= minEditedImageAttachments {
-			m.analyzeImages(s, msg, msg.Attachments, "[Mensaje editado]")
-		}
-		return
-	}
-	if m.isSpamming(msg.GuildID, msg.Author.ID, msg.Content, now) {
-		m.TakeAction(s, msg, "Spam", "Enviando mensajes demasiado rápido.", 5*time.Minute, nil)
-		return
-	}
-	actor := msg.GuildID + ":" + msg.Author.ID
-	m.mu.Lock()
-	last := m.LastActivity[actor]
-	m.LastActivity[actor] = now
-	m.activityDirty = true
-	m.mu.Unlock()
-	n := countImageAttachments(msg.Attachments)
-	if n >= 2 || (n == 1 && (now.Sub(last) > 7*24*time.Hour || (msg.Member != nil && now.Sub(msg.Member.JoinedAt) < 7*24*time.Hour))) {
-		m.analyzeImages(s, msg, msg.Attachments, "")
+	if countImageAttachments(msg.Attachments) > 0 {
+		m.analyzeImages(s, msg, imagePolicy{cfg: m.ConfigFor(msg.GuildID), risk: risk, acted: d.reason != "", textFailed: incomplete, revision: now.Add(5 * time.Minute), legacy: !partial && legacyImageAction(msg, edit, last, now)})
+	} else if incomplete {
+		m.review(nil, msg, ruleFailure, true)
+	} else if d.reason == "" && risk >= reviewThreshold {
+		m.review(s, msg, "Posible estafa · texto", true)
 	}
 }
-func (m *Manager) acceptEvent(key string, now time.Time) bool {
+func (m *Manager) acceptEvent(messageKey, key string, now time.Time) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.seen == nil {
@@ -134,5 +194,6 @@ func (m *Manager) acceptEvent(key string, now time.Time) bool {
 		return false
 	}
 	m.seen[key] = now.Add(5 * time.Minute)
+	m.seen["latest:"+messageKey] = m.seen[key]
 	return true
 }

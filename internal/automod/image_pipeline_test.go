@@ -23,7 +23,7 @@ func TestAnalyzeMessageAtImageCapacityNotifiesWithoutSanction(t *testing.T) {
 		}
 		defer m.imageJobs.done()
 	}
-	// No previous activity: a single image qualifies for scanning.
+	m.imageJobs.waiting = 16 // Both slots and the waiting queue are full.
 	msg := &discordgo.Message{ID: "message", GuildID: "guild", ChannelID: "chat", Author: &discordgo.User{ID: "user"},
 		Attachments: []*discordgo.MessageAttachment{{Filename: "photo.png", ContentType: "image/png"}},
 	}

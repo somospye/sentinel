@@ -16,6 +16,7 @@ import (
 
 // Case contains metadata only; message content, detail and evidence are never stored.
 type Case struct {
+	ReviewOnly bool `json:"review_only,omitempty"`
 	MessageActions
 	Kick      OperationStatus `json:"kick,omitempty"`
 	ChannelID string          `json:"channel_id,omitempty"`
@@ -94,13 +95,44 @@ func (cs *CaseStore) transact(guild string, fn func(map[string]Case) (bool, erro
 	}
 	return writeJSON(path, cases)
 }
+
+var errDuplicateCase = errors.New("caso ya registrado")
+
+// An edit invalidates any previous one-click action. The transition to
+// executing checks the flag again under the same store lock.
+func (cs *CaseStore) invalidateConfirmation(msg *discordgo.Message) error {
+	return cs.transact(msg.GuildID, func(all map[string]Case) (bool, error) {
+		c, ok := all[msg.ID]
+		if !ok || (c.Status != "pending" && c.Status != "discarded") || c.ReviewOnly {
+			return false, nil
+		}
+		c.ReviewOnly = true
+		c.Result = "El mensaje cambió. Verifica la versión actual; no se permite confirmar la acción anterior."
+		c.UpdatedAt = time.Now().UTC()
+		all[msg.ID] = c
+		return true, nil
+	})
+}
+
 func (cs *CaseStore) create(c Case) error {
 	return cs.transact(c.GuildID, func(all map[string]Case) (bool, error) {
 		if !validID(c.ID) || !validID(c.UserID) {
 			return false, errors.New("invalid case ID or user ID")
 		}
-		if _, ok := all[c.ID]; ok {
-			return false, errors.New("caso ya registrado")
+		if old, ok := all[c.ID]; ok {
+			if old.UserID != c.UserID || old.ChannelID != c.ChannelID {
+				return false, errors.New("identidad de caso incoherente")
+			}
+			if !old.ReviewOnly || (old.Status != "pending" && old.Status != "discarded") {
+				return false, errDuplicateCase
+			}
+			if c.Status == "pending" {
+				// Never re-enable an old confirmation button for a newer revision.
+				c.ReviewOnly = true
+				if old.Status == "pending" && old.Reason == c.Reason {
+					return false, errDuplicateCase
+				}
+			}
 		}
 		c.CreatedAt = time.Now().UTC()
 		c.UpdatedAt = c.CreatedAt
@@ -141,7 +173,7 @@ func (cs *CaseStore) List(guild, user string, pending bool) ([]Case, error) {
 func (cs *CaseStore) transition(guild, id, from, to, reviewer string, result ActionResult) error {
 	return cs.transact(guild, func(all map[string]Case) (bool, error) {
 		c, ok := all[id]
-		if !ok || c.Status != from {
+		if !ok || c.Status != from || (to == "executing" && c.ReviewOnly) {
 			return false, errors.New("case unavailable or already handled")
 		}
 		c.Status = to
@@ -185,21 +217,33 @@ func (m *Manager) HandleScam(s BotSession, msg *discordgo.Message, reason, detai
 		m.KickAndPurge(s, msg, reason, detail, crop)
 		return
 	}
-	if m.cases == nil || msg == nil || msg.Author == nil {
+	m.review(s, msg, reason, false)
+}
+func (m *Manager) review(s BotSession, msg *discordgo.Message, reason string, manual bool) bool {
+	if m.cases == nil {
+		return false
+	}
+	if msg == nil || msg.Author == nil {
 		fmt.Println("Revisión no disponible: caso no guardado")
-		return
+		return false
 	}
-	err := m.cases.create(Case{ID: msg.ID, ChannelID: msg.ChannelID, GuildID: msg.GuildID, UserID: msg.Author.ID, Reason: reason, Result: "No se aplicó ninguna sanción. Comprueba el mensaje original; si falta evidencia, deja el caso pendiente o descártalo.", Status: "pending"})
+	err := m.cases.create(Case{ReviewOnly: manual, ID: msg.ID, ChannelID: msg.ChannelID, GuildID: msg.GuildID, UserID: msg.Author.ID, Reason: reason, Result: "No se aplicó ninguna sanción. Comprueba el mensaje original; si falta evidencia, deja el caso pendiente o descártalo.", Status: "pending"})
 	if err != nil {
+		if errors.Is(err, errDuplicateCase) {
+			return true
+		}
 		fmt.Printf("Error guardando caso: %v\n", err)
-		return
+		return false
 	}
-	if channel := m.GetLogChannel(msg.GuildID); channel != "" {
-		_, err = s.ChannelMessageSendComplex(channel, &discordgo.MessageSend{Content: fmt.Sprintf("Caso de imagen pendiente: `%s` · usuario `%s`", msg.ID, msg.Author.ID), Components: []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.Button{Label: "Ver caso", Style: discordgo.PrimaryButton, CustomID: "case:view:" + msg.ID}}}}})
-		if err != nil {
-			fmt.Printf("Error notificando caso: %v\n", err)
+	if s != nil {
+		if channel := m.GetLogChannel(msg.GuildID); channel != "" {
+			_, err = s.ChannelMessageSendComplex(channel, &discordgo.MessageSend{Content: fmt.Sprintf("Caso pendiente: `%s` · usuario `%s`", msg.ID, msg.Author.ID), Components: []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.Button{Label: "Ver caso", Style: discordgo.PrimaryButton, CustomID: "case:view:" + msg.ID}}}}})
+			if err != nil {
+				fmt.Printf("Error notificando caso: %v\n", err)
+			}
 		}
 	}
+	return true
 }
 func (m *Manager) GetCase(guild, id string) (Case, error) { return m.cases.Get(guild, id) }
 func (m *Manager) ListCases(guild, user string, pending bool) ([]Case, error) {
@@ -214,6 +258,9 @@ func (m *Manager) ConfirmCase(s BotSession, guild, id, reviewer string) error {
 	c, err := m.GetCase(guild, id)
 	if err != nil {
 		return err
+	}
+	if c.ReviewOnly {
+		return errors.New("solo revisión manual")
 	}
 	if err = m.cases.transition(guild, id, "pending", "executing", reviewer, ActionResult{Summary: "Kick solicitado; resultado incierto hasta completar"}); err != nil {
 		return err

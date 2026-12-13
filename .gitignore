@@ -42,4 +42,8 @@ go.work.sum
 
 # ONNX model too large for git LFS (download from HF)
 models/vit_nsfw.onnx
+models/clip_safety.onnx
+models/clip_safety.json*
+/analysis/
+/scam-domains.txt
 

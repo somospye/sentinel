@@ -7,17 +7,17 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/bwmarrin/discordgo"
 )
 
 // imageJobs coordinates both inference and reference creation with shutdown.
 type imageJobs struct {
-	mu     sync.Mutex
-	closed bool
-	active sync.WaitGroup
-	slots  chan struct{}
+	mu      sync.Mutex
+	closed  bool
+	active  sync.WaitGroup
+	slots   chan struct{}
+	waiting int
 }
 
 func (j *imageJobs) admit() bool {
@@ -42,6 +42,9 @@ func (j *imageJobs) stop() { j.mu.Lock(); j.closed = true; j.mu.Unlock(); j.acti
 
 func (m *Manager) CloseImages() {
 	m.imageJobs.stop()
+	if m.graphic != nil {
+		m.graphic.Close()
+	}
 	if m.Scanner != nil {
 		m.Scanner.Close()
 	}
@@ -51,77 +54,17 @@ func (m *Manager) CloseImages() {
 }
 
 func (m *Manager) imageUnanalysed(s BotSession, msg *discordgo.Message, why string) {
-	detail := fmt.Sprintf("Imagen no analizada: %s (mensaje %s, canal %s)", why, msg.ID, msg.ChannelID)
+	prefix := "Imagen no analizada"
+	if why == ruleFailure || strings.Contains(why, "edición") {
+		prefix = "Análisis incompleto"
+	}
+	detail := fmt.Sprintf("%s: %s (mensaje %s, canal %s)", prefix, why, msg.ID, msg.ChannelID)
 	fmt.Println(detail)
-	if channel := m.GetLogChannel(msg.GuildID); channel != "" {
+	if channel := m.GetLogChannel(msg.GuildID); s != nil && channel != "" {
 		if _, err := s.ChannelMessageSendComplex(channel, &discordgo.MessageSend{Content: detail}); err != nil {
 			fmt.Printf("Error registrando imagen no analizada: %v\n", err)
 		}
 	}
-}
-
-func (m *Manager) analyzeImages(s BotSession, msg *discordgo.Message, attachments []*discordgo.MessageAttachment, context string) {
-	var images []*discordgo.MessageAttachment
-	for _, a := range attachments {
-		if a != nil && isImageAttachment(a) {
-			images = append(images, a)
-		}
-	}
-	if len(images) == 0 {
-		return
-	}
-	if len(attachments) > 10 {
-		m.imageUnanalysed(s, msg, "más de 10 adjuntos")
-		return
-	}
-	if !m.imageJobs.admit() {
-		m.imageUnanalysed(s, msg, "capacidad agotada o cierre")
-		return
-	}
-	go func() {
-		defer m.imageJobs.done()
-		var nsfwHit bool
-		failed := false
-		for _, attachment := range images {
-			img, err := DownloadImage(attachment.URL)
-			if err != nil {
-				m.imageUnanalysed(s, msg, "no se pudo leer o procesar el adjunto")
-				failed = true
-				continue
-			}
-			if m.Scanner == nil {
-				m.imageUnanalysed(s, msg, "modelo scam no disponible")
-				failed = true
-			} else {
-				hit, err := m.Scanner.CompareGuild(msg.GuildID, img)
-				if err != nil {
-					m.imageUnanalysed(s, msg, "no se pudo leer o procesar el adjunto")
-					failed = true
-				} else if hit {
-					m.HandleScam(s, msg, ScamImageReason, "", nil)
-					return
-				}
-			}
-			if m.IsNSFWEnabled(msg.GuildID) {
-				if m.NSFW == nil {
-					m.imageUnanalysed(s, msg, "modelo NSFW no disponible")
-					failed = true
-					continue
-				}
-				hit, _, err := m.NSFW.Classify(img)
-				if err != nil {
-					m.imageUnanalysed(s, msg, "no se pudo leer o procesar el adjunto")
-					failed = true
-				} else if hit {
-					nsfwHit = true
-				}
-			}
-		}
-		// A failed scam scan cannot safely be treated as an NSFW-only result.
-		if !failed && nsfwHit {
-			m.TakeAction(s, msg, "Contenido NSFW", "", 7*24*time.Hour, nil)
-		}
-	}()
 }
 
 func validGuildID(id string) bool {
@@ -200,6 +143,7 @@ func (m *Manager) AddScamReference(guild, url string) (string, error) {
 	scanner.mu.Lock()
 	scanner.guildImages[guild] = append(scanner.guildImages[guild], ScamImage{Name: filepath.Base(name), Embedding: emb})
 	scanner.mu.Unlock()
+	m.cache.invalidate()
 	committed = true
 	return filepath.Base(name), nil
 }

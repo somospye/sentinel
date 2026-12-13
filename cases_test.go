@@ -207,3 +207,22 @@ func TestConfirmCaseDeniesUnknownTargetRole(t *testing.T) {
 		t.Errorf("expected an explanation of the unverified hierarchy, got %+v", reply)
 	}
 }
+
+func TestModerationReportAndStatus(t *testing.T) {
+	m := reviewManager(t)
+	var reply discordgo.Message
+	var kicks int
+	s := reviewSession(t, &reply, &kicks)
+	opt := &discordgo.ApplicationCommandInteractionDataOption{Name: "reportar", Options: []*discordgo.ApplicationCommandInteractionDataOption{{Name: "mensaje", Value: "555"}, {Name: "tipo", Value: "fn"}}}
+	i := &discordgo.Interaction{ID: "1", AppID: "2", Token: "token", GuildID: "100", Member: &discordgo.Member{User: &discordgo.User{ID: "3"}}, Type: discordgo.InteractionApplicationCommand, Data: discordgo.ApplicationCommandInteractionData{Name: "moderacion", Options: []*discordgo.ApplicationCommandInteractionDataOption{opt}}}
+	handleCases(s, &discordgo.InteractionCreate{Interaction: i}, m)
+	if !strings.Contains(reply.Content, "guardada") {
+		t.Fatal(reply.Content)
+	}
+	opt.Name = "estado"
+	opt.Options = nil
+	handleCases(s, &discordgo.InteractionCreate{Interaction: i}, m)
+	if !strings.Contains(reply.Content, "1 falsos negativos") || kicks != 0 {
+		t.Fatal(reply.Content)
+	}
+}

@@ -119,6 +119,10 @@ func handleCases(s *discordgo.Session, i *discordgo.InteractionCreate, m *automo
 		caseReply(s, i, "Acceso denegado o no se pudieron verificar permisos.", nil)
 		return
 	}
+	if i.Type == discordgo.InteractionApplicationCommand && i.ApplicationCommandData().Name == "moderacion" {
+		caseReply(s, i, moderationReply(m, i.GuildID, actor, i.ApplicationCommandData().Options), nil)
+		return
+	}
 	var action, id, user string
 	page := 0
 	if i.Type == discordgo.InteractionMessageComponent {
@@ -235,7 +239,11 @@ func handleCases(s *discordgo.Session, i *discordgo.InteractionCreate, m *automo
 		if c.ChannelID != "" {
 			components = append(components, discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.Button{Label: "Consultar mensaje original", Style: discordgo.LinkButton, URL: fmt.Sprintf("https://discord.com/channels/%s/%s/%s", c.GuildID, c.ChannelID, c.ID)}}})
 		}
-		components = append(components, discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.Button{Label: "Descartar", Style: discordgo.SecondaryButton, CustomID: "case:discard:" + c.ID}, discordgo.Button{Label: "Expulsar sin borrar mensajes", Style: discordgo.DangerButton, CustomID: "case:confirm:" + c.ID}}})
+		buttons := []discordgo.MessageComponent{discordgo.Button{Label: "Descartar", Style: discordgo.SecondaryButton, CustomID: "case:discard:" + c.ID}}
+		if !c.ReviewOnly {
+			buttons = append(buttons, discordgo.Button{Label: "Expulsar sin borrar mensajes", Style: discordgo.DangerButton, CustomID: "case:confirm:" + c.ID})
+		}
+		components = append(components, discordgo.ActionsRow{Components: buttons})
 	}
 	caseReply(s, i, fmt.Sprintf("Caso `%s`\nUsuario: `%s`\nMotivo: %s\nEstado: %s\nResultado: %s\nFecha: %s", c.ID, c.UserID, c.Reason, caseStatus[c.Status], c.Result, c.CreatedAt.Format("2006-01-02 15:04 UTC")), components)
 }

@@ -3,6 +3,7 @@ package automod
 import (
 	"encoding/json"
 	"fmt"
+	"image"
 	"maps"
 	"os"
 	"path/filepath"
@@ -17,11 +18,6 @@ import (
 
 const ScamImageReason = "Imagen Scam"
 
-// En una edición Discord permite agregar adjuntos a un mensaje ya enviado
-// (ej: mandar "hey" y después editar subiendo las 4 imágenes del scam).
-// Analizamos las ediciones desde 3 imágenes ("más de 2").
-const minEditedImageAttachments = 3
-
 type BotSession interface {
 	GuildMemberDelete(guildID, userID string, options ...discordgo.RequestOption) error
 	GuildChannels(guildID string, options ...discordgo.RequestOption) ([]*discordgo.Channel, error)
@@ -33,6 +29,11 @@ type BotSession interface {
 }
 
 type Config struct {
+	ReviewSexual        bool      `json:"review_sexual,omitempty"`
+	GoreDetection       bool      `json:"gore_detection,omitempty"`
+	ViolenceDetection   bool      `json:"violence_detection,omitempty"`
+	SensitiveDetection  bool      `json:"sensitive_detection,omitempty"`
+	OCRDetection        bool      `json:"ocr_detection,omitempty"`
 	ReviewImages        bool      `json:"review_images"`
 	ImagePolicyChosenBy string    `json:"image_policy_chosen_by,omitempty"`
 	ImagePolicyChosenAt time.Time `json:"image_policy_chosen_at,omitzero"`
@@ -42,6 +43,12 @@ type Config struct {
 }
 
 type Manager struct {
+	campaigns      map[[32]byte]campaign
+	monitor        monitoring
+	cache          imageCache
+	graphic        graphicClassifier
+	ocr            func(image.Image) (string, error)
+	reputation     map[string]bool
 	imageJobs      imageJobs
 	cases          *CaseStore
 	Scanner        ImageScanner
@@ -83,6 +90,7 @@ func NewManager(configPath string) *Manager {
 	}
 	m.LoadConfig()
 	m.LoadActivity()
+	m.recoverReviews()
 
 	nsfw, err := NewNSFWDetector()
 	if err != nil {
@@ -92,6 +100,7 @@ func NewManager(configPath string) *Manager {
 		fmt.Println("Detector NSFW cargado (vit-base-nsfw-detector)")
 	}
 
+	m.loadDetectors()
 	return m
 }
 
@@ -167,13 +176,13 @@ func isImageAttachment(att *discordgo.MessageAttachment) bool {
 	if att == nil {
 		return false
 	}
-	if strings.HasPrefix(att.ContentType, "image/") {
+	if legacyImageAttachment(att) || strings.HasPrefix(strings.ToLower(att.ContentType), "image/") || (att.Width > 0 && att.Height > 0 && !strings.HasPrefix(strings.ToLower(att.ContentType), "video/")) {
 		return true
 	}
 
 	// Algunos payloads (incluidas ediciones) pueden no traer ContentType.
 	switch strings.ToLower(filepath.Ext(att.Filename)) {
-	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp":
+	case ".avif", ".heic", ".svg", ".tiff", ".apng":
 		return true
 	}
 
@@ -242,4 +251,30 @@ func (m *Manager) LoadConfig() {
 		return
 	}
 	m.GuildConfig = loaded
+}
+
+// Expand coverage, not automatic penalties. Keep the original action scope
+// separate from the common detector policy for new posts and edits.
+func legacyImageAttachment(a *discordgo.MessageAttachment) bool {
+	switch strings.ToLower(filepath.Ext(a.Filename)) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp":
+		return true
+	}
+	return strings.HasPrefix(a.ContentType, "image/")
+}
+func legacyImageAction(msg *discordgo.Message, edit bool, last, now time.Time) bool {
+	n := 0
+	for _, a := range msg.Attachments {
+		if !isImageAttachment(a) {
+			continue
+		}
+		if !legacyImageAttachment(a) {
+			return false
+		}
+		n++
+	}
+	if edit {
+		return n >= 3
+	}
+	return n >= 2 || (n == 1 && (now.Sub(last) > 7*24*time.Hour || (msg.Member != nil && now.Sub(msg.Member.JoinedAt) < 7*24*time.Hour)))
 }

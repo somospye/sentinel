@@ -24,6 +24,7 @@ FROM debian:bookworm-slim
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y \
+    tesseract-ocr tesseract-ocr-eng tesseract-ocr-spa \
     libstdc++6 \
     libgcc-s1 \
     libgomp1 \

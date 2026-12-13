@@ -99,7 +99,7 @@ func main() {
 		}
 		data := i.ApplicationCommandData()
 		switch data.Name {
-		case "casos":
+		case "casos", "moderacion":
 			handleCases(s, i, manager)
 		case "set", "config":
 			handleConfig(s, i, manager, ownerID)
@@ -261,6 +261,7 @@ func main() {
 
 	commands := []*discordgo.ApplicationCommand{
 		casesCommand,
+		moderationCommand,
 		{Name: "set", Description: "Muestra o cambia los ajustes de Sentinel", Options: configOptions()},
 		{Name: "config", Description: "Configura y prueba Sentinel en este servidor", Options: []*discordgo.ApplicationCommandOption{
 			{Name: "estado", Description: "Ver configuración y probar el canal de sanciones", Type: discordgo.ApplicationCommandOptionSubCommand},

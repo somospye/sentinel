@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"image"
-	_ "image/gif"
+	"image/gif"
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
@@ -53,15 +53,31 @@ func decodeBoundedImage(data []byte) (image.Image, error) {
 	if len(data) > maxImageBytes {
 		return nil, fmt.Errorf("imagen demasiado grande")
 	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+	if cfg.Width <= 0 || cfg.Height <= 0 || max(cfg.Width, cfg.Height) > 16384 || int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
 		return nil, fmt.Errorf("dimensiones de imagen inválidas o demasiado grandes")
 	}
-	img, _, err := image.Decode(bytes.NewReader(data))
-	return img, err
+	// Do not allocate an unbounded sequence of frames or certify the first
+	// frame as the whole attachment. GIF Decode stops at the first frame.
+	r := bytes.NewReader(data)
+	var img image.Image
+	if format == "gif" {
+		img, err = gif.Decode(r) // image.Decode would buffer beyond the frame.
+	} else {
+		img, _, err = image.Decode(r)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if (format == "gif" && (r.Len() != 1 || data[len(data)-1] != 0x3b)) ||
+		(format == "png" && bytes.Contains(data, []byte("acTL"))) ||
+		(format == "webp" && bytes.Contains(data, []byte("ANIM"))) {
+		return nil, fmt.Errorf("animación requiere revisión")
+	}
+	return img, nil
 }
 
 func defaultDownloadImage(url string) (image.Image, error) {
