@@ -170,6 +170,44 @@ func TestConfirmCasePersistsKickFailure(t *testing.T) {
 	}
 }
 
+func TestEditAfterFailedDeleteKeepsPreviousSanctions(t *testing.T) {
+	for _, failure := range []error{os.ErrPermission, &net.OpError{Op: "read", Err: errors.New("reset")}} {
+		m := coverageManager(t)
+		s := &actionSession{deleteErr: failure}
+		msg := coverageMessage("")
+		msg.Attachments = nil
+		msg.Mentions = make([]*discordgo.User, 6)
+		m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: msg})
+		first, err := m.GetCase("2", "1")
+		if err != nil || first.Timeout != Applied || first.TimeoutUntil == nil || first.Deletion != operationStatus(failure) {
+			t.Fatalf("original: %+v %v", first, err)
+		}
+		m.GuildConfig["2"].SemanticDetection = true // model unavailable
+		msg.Mentions, msg.Content = nil, "mensaje editado"
+		m.AnalyzeMessageEdit(s, &discordgo.MessageUpdate{Message: msg})
+		pending, err := m.ListCases("2", "", true)
+		if err != nil || len(pending) != 1 || pending[0].Reason != semanticFailure || !pending[0].ReviewOnly {
+			t.Fatalf("lost manual review: %+v %v", pending, err)
+		}
+		if m.ConfirmCase(s, "2", "1", "9") == nil {
+			t.Fatal("allowed a kick")
+		}
+		if err := m.DiscardCase("2", "1", "9"); err != nil {
+			t.Fatal(err)
+		}
+		m.GuildConfig["2"].SemanticDetection = false
+		msg.Mentions, msg.Content = make([]*discordgo.User, 7), "otra edición"
+		m.AnalyzeMessageEdit(s, &discordgo.MessageUpdate{Message: msg})
+		c, err := NewCaseStore(m.cases.dir).Get("2", "1")
+		if err != nil || c.Status != "pending" || !c.ReviewOnly || c.Deletion != first.Deletion || c.TimeoutUntil == nil || !first.TimeoutUntil.Equal(*c.TimeoutUntil) || c.Result != first.Result {
+			t.Fatalf("lost previous outcome: %+v %v", c, err)
+		}
+		if s.kicks != 0 || s.timeouts != 1 || s.deletes != 1 {
+			t.Fatalf("repeated sanctions: %+v", s)
+		}
+	}
+}
+
 func TestInvalidGuildID(t *testing.T) {
 	s := NewCaseStore(t.TempDir())
 	if _, err := s.List("../escape", "", false); err == nil {

@@ -67,7 +67,7 @@ func (m *Manager) AnalyzeMessageEdit(s BotSession, event *discordgo.MessageUpdat
 			delete(m.seen, "latest:"+msg.GuildID+":"+msg.ID)
 			m.mu.Unlock()
 			if m.cases != nil {
-				if err := m.cases.invalidateConfirmation(&msg); err != nil {
+				if _, err := m.cases.invalidateConfirmation(&msg); err != nil {
 					m.alert(s, &msg, "no se pudo actualizar la revisión de la edición")
 				}
 			}
@@ -138,10 +138,11 @@ func (m *Manager) analyze(s BotSession, msg *discordgo.Message, edit, partial bo
 	if !m.acceptEvent(messageKey, key, now) {
 		return
 	}
-	if edit && m.cases != nil {
-		if err := m.cases.invalidateConfirmation(msg); err != nil {
+	if edit && !partial && m.cases != nil {
+		manual, err := m.cases.invalidateConfirmation(msg)
+		partial = manual || err != nil
+		if err != nil {
 			m.alert(s, msg, "no se pudo actualizar la revisión de la edición")
-			partial = true
 		}
 	}
 	// Count a post once, but check every accepted revision and every image.
@@ -168,6 +169,7 @@ func (m *Manager) analyze(s BotSession, msg *discordgo.Message, edit, partial bo
 		risk = reviewThreshold
 	}
 	if partial && d.reason != "" {
+		reason = d.reason
 		d = textDecision{}
 		risk = reviewThreshold
 	}

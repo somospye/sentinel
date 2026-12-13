@@ -100,9 +100,10 @@ var errDuplicateCase = errors.New("caso ya registrado")
 
 // An edit invalidates any previous one-click action. The transition to
 // executing checks the flag again under the same store lock.
-func (cs *CaseStore) invalidateConfirmation(msg *discordgo.Message) error {
-	return cs.transact(msg.GuildID, func(all map[string]Case) (bool, error) {
+func (cs *CaseStore) invalidateConfirmation(msg *discordgo.Message) (manual bool, err error) {
+	err = cs.transact(msg.GuildID, func(all map[string]Case) (bool, error) {
 		c, ok := all[msg.ID]
+		manual = c.deletionFailed()
 		if !ok || (c.Status != "pending" && c.Status != "discarded") || c.ReviewOnly {
 			return false, nil
 		}
@@ -112,6 +113,11 @@ func (cs *CaseStore) invalidateConfirmation(msg *discordgo.Message) error {
 		all[msg.ID] = c
 		return true, nil
 	})
+	return manual, err
+}
+
+func (c Case) deletionFailed() bool {
+	return c.Deletion == Rejected || c.Deletion == Unconfirmed
 }
 
 func (cs *CaseStore) create(c Case) error {
@@ -122,6 +128,16 @@ func (cs *CaseStore) create(c Case) error {
 		if old, ok := all[c.ID]; ok {
 			if old.UserID != c.UserID || old.ChannelID != c.ChannelID {
 				return false, errors.New("identidad de caso incoherente")
+			}
+			// A still-visible message can need a new review, not another sanction.
+			if old.deletionFailed() {
+				if c.Status != "pending" || (old.Status == "pending" && old.Reason == c.Reason) {
+					return false, errDuplicateCase
+				}
+				old.Status, old.Reason, old.UpdatedAt = "pending", c.Reason, time.Now().UTC()
+				old.ReviewOnly, old.Reviewer = true, ""
+				all[c.ID] = old
+				return true, nil
 			}
 			if !old.ReviewOnly || (old.Status != "pending" && old.Status != "discarded") {
 				return false, errDuplicateCase
@@ -178,9 +194,11 @@ func (cs *CaseStore) transition(guild, id, from, to, reviewer string, result Act
 		}
 		c.Status = to
 		c.Reviewer = reviewer
-		c.Result, c.Purge = result.Summary, result.Purge
-		c.MessageActions = result.MessageActions
-		c.Kick = result.Kick
+		if !c.deletionFailed() {
+			c.Result, c.Purge = result.Summary, result.Purge
+			c.MessageActions = result.MessageActions
+			c.Kick = result.Kick
+		}
 		c.UpdatedAt = time.Now().UTC()
 		all[id] = c
 		return true, nil
