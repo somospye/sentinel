@@ -99,7 +99,7 @@ func (a MessageActions) summary() string {
 	return text
 }
 
-func (m *Manager) TakeAction(s BotSession, msg *discordgo.Message, reason, detail string, muteDuration time.Duration, cropData []byte) ActionResult {
+func (m *Manager) TakeAction(s BotSession, msg *discordgo.Message, reason string, muteDuration time.Duration) ActionResult {
 	if err := m.startAction(s, msg, reason); err != nil {
 		return ActionResult{Summary: "Acción no iniciada", storeFailed: !errors.Is(err, errDuplicateCase)}
 	}
@@ -118,7 +118,7 @@ func (m *Manager) TakeAction(s BotSession, msg *discordgo.Message, reason, detai
 	return result
 }
 
-func (m *Manager) KickAndPurge(s BotSession, msg *discordgo.Message, reason, detail string, cropData []byte) ActionResult {
+func (m *Manager) KickAndPurge(s BotSession, msg *discordgo.Message, reason string) ActionResult {
 	if err := m.startAction(s, msg, reason); err != nil {
 		return ActionResult{Summary: "Acción no iniciada", storeFailed: !errors.Is(err, errDuplicateCase)}
 	}

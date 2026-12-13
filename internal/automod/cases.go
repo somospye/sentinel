@@ -268,12 +268,12 @@ func (m *Manager) startAction(s BotSession, msg *discordgo.Message, reason strin
 	}
 	return err
 }
-func (m *Manager) HandleScam(s BotSession, msg *discordgo.Message, reason, detail string, crop []byte) bool {
+func (m *Manager) HandleScam(s BotSession, msg *discordgo.Message, reason string) bool {
 	if msg == nil || msg.Author == nil {
 		return false
 	}
 	if !m.ConfigFor(msg.GuildID).ReviewImages {
-		return !m.KickAndPurge(s, msg, reason, detail, crop).storeFailed
+		return !m.KickAndPurge(s, msg, reason).storeFailed
 	}
 	return m.review(s, msg, reason, false)
 }

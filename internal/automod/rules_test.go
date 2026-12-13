@@ -102,7 +102,7 @@ func TestSpamEditIsModeratedOnceWithoutCountingAnotherPost(t *testing.T) {
 func TestDuplicateCreateAndPartialEdit(t *testing.T) {
 	m := &Manager{messageHistory: make(map[string][]messageEntry)}
 	msg := &discordgo.Message{ID: "1", GuildID: "a", Author: &discordgo.User{ID: "u"}, Content: "hola"}
-	s := &rejectedTimeoutSession{}
+	s := &actionSession{}
 	for n := 0; n < 5; n++ {
 		m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: msg})
 	}

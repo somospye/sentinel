@@ -14,13 +14,9 @@ func boundedRegex(pattern string, options regexp2.RegexOptions) *regexp2.Regexp 
 }
 
 type IFilter struct {
-	Filter      *regexp2.Regexp
-	Mute        bool
-	WarnMessage string
+	Filter *regexp2.Regexp
+	Mute   bool
 }
-
-const LINK_SOSPECHOSO = "🚫 Enlace sospechoso."
-const SPAM_BOT = "🚫 Spam bot."
 
 func PhraseToSpamRegex(phrase string) *regexp2.Regexp {
 	sep := `[\s\W_]*`
@@ -121,20 +117,15 @@ func GetScamFilterList() []*regexp2.Regexp {
 }
 
 var SpamFilterList = []IFilter{
-	{Filter: boundedRegex(`https?://[\w.-]+\.click($|\W)`, regexp2.IgnoreCase), Mute: false, WarnMessage: LINK_SOSPECHOSO},
-	{Filter: boundedRegex(`https?://[\w.-]+\.info($|\W)`, regexp2.IgnoreCase), Mute: false, WarnMessage: LINK_SOSPECHOSO},
-	{Filter: boundedRegex(`https?://[\w.-]+\.ru($|\W)`, regexp2.IgnoreCase), Mute: false, WarnMessage: LINK_SOSPECHOSO},
-	{Filter: boundedRegex(`https?://[\w.-]+\.biz($|\W)`, regexp2.IgnoreCase), Mute: false, WarnMessage: LINK_SOSPECHOSO},
-	{Filter: boundedRegex(`https?://[\w.-]+\.online($|\W)`, regexp2.IgnoreCase), Mute: false, WarnMessage: LINK_SOSPECHOSO},
-	{Filter: boundedRegex(`https?://[\w.-]+\.club($|\W)`, regexp2.IgnoreCase), Mute: false, WarnMessage: LINK_SOSPECHOSO},
+	{Filter: boundedRegex(`https?://[\w.-]+\.(click|info|ru|biz|online|club)($|\W)`, regexp2.IgnoreCase), Mute: false},
 	{Filter: boundedRegex(`(https?://)?(t\.me|telegram\.me|wa\.me|whatsapp\.me)/.+`, regexp2.IgnoreCase), Mute: true},
 	{Filter: boundedRegex(`(https?://)?(pornhub|xvideos|xhamster|xnxx|hentaila)(\.\S+)+/`, regexp2.IgnoreCase), Mute: true},
 	{Filter: boundedRegex(`(?!(https?://)?discord\.gg/programacion$)(https?://)?discord\.gg/\w+`, regexp2.IgnoreCase), Mute: false},
 	{Filter: boundedRegex(`(?!(https?://)?discord\.com/invite/programacion$)(https?://)?discord\.com/invite/.+`, regexp2.IgnoreCase), Mute: true},
 	{Filter: boundedRegex(`(https?://)?multiigims.netlify.app`, regexp2.IgnoreCase), Mute: true},
 	{Filter: boundedRegex(`\[.*?steamcommunity\.com/.*\]`, regexp2.IgnoreCase), Mute: true},
-	{Filter: boundedRegex(`https?://(www\.)?\w*solara\w*\.\w+/?`, regexp2.IgnoreCase), Mute: true, WarnMessage: SPAM_BOT},
-	{Filter: boundedRegex(`(?:solara|wix)(?=.*\broblox\b)(?=.*(?:executor|free)).*`, regexp2.IgnoreCase|regexp2.Singleline), Mute: true, WarnMessage: SPAM_BOT},
-	{Filter: boundedRegex(`(?:https?://(?:www\.)?|www\.)?outlier\.ai\b`, regexp2.IgnoreCase), Mute: true, WarnMessage: SPAM_BOT},
-	{Filter: boundedRegex(`(?=.*\b(eth|ethereum|btc|bitcoin|capital|crypto|memecoins|nitro|\$|nsfw)\b)(?=.*\b(gana\w*|gratis|multiplica\w*|inver\w*|giveaway|server|free|earn)\b)`, regexp2.IgnoreCase|regexp2.Singleline), Mute: false, WarnMessage: "Posible estafa detectada"},
+	{Filter: boundedRegex(`https?://(www\.)?\w*solara\w*\.\w+/?`, regexp2.IgnoreCase), Mute: true},
+	{Filter: boundedRegex(`(?:solara|wix)(?=.*\broblox\b)(?=.*(?:executor|free)).*`, regexp2.IgnoreCase|regexp2.Singleline), Mute: true},
+	{Filter: boundedRegex(`(?:https?://(?:www\.)?|www\.)?outlier\.ai\b`, regexp2.IgnoreCase), Mute: true},
+	{Filter: boundedRegex(`(?=.*\b(eth|ethereum|btc|bitcoin|capital|crypto|memecoins|nitro|\$|nsfw)\b)(?=.*\b(gana\w*|gratis|multiplica\w*|inver\w*|giveaway|server|free|earn)\b)`, regexp2.IgnoreCase|regexp2.Singleline), Mute: false},
 }

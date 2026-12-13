@@ -11,8 +11,8 @@ import (
 )
 
 type textDecision struct {
-	reason, detail string
-	timeout        time.Duration
+	reason  string
+	timeout time.Duration
 }
 
 const ruleFailure = "ERROR · regla de texto no evaluada"
@@ -27,19 +27,19 @@ func (m *Manager) evaluateText(msg *discordgo.Message) textDecision {
 				if r.Mute {
 					dur = 7 * 24 * time.Hour
 				}
-				return textDecision{"Spam Filter", r.WarnMessage, dur}
+				return textDecision{"Spam Filter", dur}
 			}
 		}
 		for _, r := range m.ScamFilters {
 			if ok, err := r.MatchString(msg.Content); err != nil {
 				return textDecision{reason: ruleFailure}
 			} else if ok {
-				return textDecision{"Scam Phrase Filter", "Posible estafa en el texto.", 0}
+				return textDecision{"Scam Phrase Filter", 0}
 			}
 		}
 	}
 	if len(msg.Mentions) > 5 {
-		return textDecision{"Mass Mention", "Demasiadas menciones en un solo mensaje.", 7 * 24 * time.Hour}
+		return textDecision{"Mass Mention", 7 * 24 * time.Hour}
 	}
 	return textDecision{}
 }
@@ -175,13 +175,13 @@ func (m *Manager) analyze(s BotSession, msg *discordgo.Message, edit, partial bo
 	}
 	if d.reason == "" && !edit && !incomplete {
 		if m.isSpamming(msg.GuildID, msg.Author.ID, msg.Content, now) {
-			d = textDecision{"Spam", "Enviando mensajes demasiado rápido.", 5 * time.Minute}
+			d = textDecision{"Spam", 5 * time.Minute}
 		}
 	}
 	m.recordText(msg.GuildID, edit, d.reason != "" || risk >= reviewThreshold)
 	var action ActionResult
 	if d.reason != "" {
-		action = m.TakeAction(s, msg, d.reason, d.detail, d.timeout, nil)
+		action = m.TakeAction(s, msg, d.reason, d.timeout)
 	}
 	if countImageAttachments(msg.Attachments) > 0 {
 		m.analyzeImages(s, msg, imagePolicy{cfg: cfg, risk: risk, textAction: d.reason != "", storeFailed: action.storeFailed, textFailure: failure, revision: now.Add(5 * time.Minute), legacy: !partial && legacyImageAction(msg, edit, now)})

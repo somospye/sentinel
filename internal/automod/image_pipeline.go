@@ -54,20 +54,8 @@ func (m *Manager) CloseImages() {
 	}
 }
 
-func validGuildID(id string) bool {
-	if id == "" {
-		return false
-	}
-	for _, c := range id {
-		if c < '0' || c > '9' {
-			return false
-		}
-	}
-	return true
-}
-
 func (m *Manager) AddScamReference(guild, url string) (string, error) {
-	if !validGuildID(guild) {
+	if !validID(guild) {
 		return "", fmt.Errorf("servidor inválido")
 	}
 	if !m.imageJobs.admit() {
@@ -153,7 +141,7 @@ func (m *Manager) LoadGuildReferences() {
 		return
 	}
 	for _, guild := range guilds {
-		if !guild.IsDir() || !validGuildID(guild.Name()) {
+		if !guild.IsDir() || !validID(guild.Name()) {
 			continue
 		}
 		entries, err := os.ReadDir(filepath.Join(root, guild.Name()))

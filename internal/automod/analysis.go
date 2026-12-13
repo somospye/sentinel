@@ -261,11 +261,11 @@ func (m *Manager) resolve(s BotSession, msg *discordgo.Message, policy imagePoli
 		if manual || cfg.ReviewImages {
 			return m.review(s, msg, ScamImageReason, manual)
 		}
-		return m.HandleScam(s, msg, ScamImageReason, "", nil)
+		return m.HandleScam(s, msg, ScamImageReason)
 	case failure != "":
 		return m.review(nil, msg, "ERROR · análisis incompleto: "+failure, true)
 	case sexual && !manual && !cfg.ReviewSexual:
-		return !m.TakeAction(s, msg, "Contenido NSFW", "", 7*24*time.Hour, nil).storeFailed
+		return !m.TakeAction(s, msg, "Contenido NSFW", 7*24*time.Hour).storeFailed
 	case graphic != "":
 		return m.review(s, msg, graphic+" · revisión visual", true)
 	case sexual || ambiguous:

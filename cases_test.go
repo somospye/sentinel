@@ -86,7 +86,7 @@ func checkCasePages(t *testing.T, command string) {
 		}
 	}
 	add := func(id int, guild, user string) {
-		m.HandleScam(s, &discordgo.Message{ID: strconv.Itoa(id), GuildID: guild, Author: &discordgo.User{ID: user}}, "scam", "", nil)
+		m.HandleScam(s, &discordgo.Message{ID: strconv.Itoa(id), GuildID: guild, Author: &discordgo.User{ID: user}}, "scam")
 	}
 	for n := 1; n <= 21; n++ {
 		add(n, "100", "4")
@@ -156,7 +156,7 @@ func TestConfirmCaseDeniesRevokedKickPermission(t *testing.T) {
 		}
 		return base.RoundTrip(r)
 	})
-	m.HandleScam(s, &discordgo.Message{ID: "5", GuildID: "100", Author: &discordgo.User{ID: "4"}}, "scam", "", nil)
+	m.HandleScam(s, &discordgo.Message{ID: "5", GuildID: "100", Author: &discordgo.User{ID: "4"}}, "scam")
 	i := &discordgo.Interaction{ID: "1", AppID: "2", Token: "token", GuildID: "100", Type: discordgo.InteractionMessageComponent,
 		Member: &discordgo.Member{User: &discordgo.User{ID: "3"}, Roles: []string{"20"}, Permissions: discordgo.PermissionKickMembers},
 		Data:   discordgo.MessageComponentInteractionData{CustomID: "case:view:5"},
@@ -191,7 +191,7 @@ func TestConfirmCaseDeniesUnknownTargetRole(t *testing.T) {
 	var reply discordgo.Message
 	var kicks int
 	s := reviewSession(t, &reply, &kicks)
-	m.HandleScam(s, &discordgo.Message{ID: "5", GuildID: "100", ChannelID: "6", Author: &discordgo.User{ID: "4"}}, "scam", "", nil)
+	m.HandleScam(s, &discordgo.Message{ID: "5", GuildID: "100", ChannelID: "6", Author: &discordgo.User{ID: "4"}}, "scam")
 	handleCases(s, &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
 		ID: "1", AppID: "2", Token: "token", GuildID: "100", Member: &discordgo.Member{User: &discordgo.User{ID: "3"}},
 		Type: discordgo.InteractionMessageComponent, Data: discordgo.MessageComponentInteractionData{CustomID: "case:confirm:5"},

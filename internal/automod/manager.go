@@ -148,15 +148,6 @@ func (m *Manager) ConfigFor(guildID string) Config {
 	return Config{}
 }
 
-func (m *Manager) IsNSFWEnabled(guildID string) bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if cfg, ok := m.GuildConfig[guildID]; ok {
-		return cfg.NSFWDetection
-	}
-	return false
-}
-
 func countImageAttachments(attachments []*discordgo.MessageAttachment) int {
 	count := 0
 	for _, att := range attachments {

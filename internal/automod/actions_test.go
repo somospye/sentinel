@@ -17,12 +17,14 @@ type actionSession struct {
 	BotSession
 	deleteErr, kickErr, timeoutErr, sendErr, channelsErr, messagesErr error
 	deletes, kicks, timeouts, sends, channelLists                     int
+	deletedID, timeoutUserID                                          string
 	timeoutUntil                                                      time.Time
 	noticeChannel                                                     string
 	notice                                                            *discordgo.MessageSend
 }
 
-func (s *actionSession) ChannelMessageDelete(_, _ string, _ ...discordgo.RequestOption) error {
+func (s *actionSession) ChannelMessageDelete(_, id string, _ ...discordgo.RequestOption) error {
+	s.deletedID = id
 	s.deletes++
 	return s.deleteErr
 }
@@ -30,7 +32,8 @@ func (s *actionSession) GuildMemberDelete(_, _ string, _ ...discordgo.RequestOpt
 	s.kicks++
 	return s.kickErr
 }
-func (s *actionSession) GuildMemberTimeout(_, _ string, until *time.Time, _ ...discordgo.RequestOption) error {
+func (s *actionSession) GuildMemberTimeout(_, user string, until *time.Time, _ ...discordgo.RequestOption) error {
+	s.timeoutUserID = user
 	s.timeouts++
 	s.timeoutUntil = *until
 	return s.timeoutErr
@@ -49,12 +52,40 @@ func (s *actionSession) ChannelMessageSendComplex(channel string, data *discordg
 	return nil, s.sendErr
 }
 
+func TestTakeActionReportsRejectedTimeout(t *testing.T) {
+	dir := t.TempDir()
+	m := &Manager{cases: NewCaseStore(dir), GuildConfig: map[string]*Config{"2": {LogChannelID: "mod-log"}}}
+	msg := &discordgo.Message{ID: "1", ChannelID: "3", GuildID: "2", Author: &discordgo.User{ID: "4"}}
+	s := &actionSession{timeoutErr: errors.New("rejected")}
+
+	result := m.TakeAction(s, msg, "Spam", time.Minute)
+
+	if s.deletedID != msg.ID || s.timeoutUserID != msg.Author.ID {
+		t.Fatalf("mensaje borrado: %q; usuario para aislamiento: %q", s.deletedID, s.timeoutUserID)
+	}
+	if s.noticeChannel != "mod-log" || s.notice == nil || len(s.notice.Embeds) != 1 {
+		t.Fatal("se esperaba un aviso en el canal de moderación")
+	}
+	c, err := NewCaseStore(dir).Get(msg.GuildID, msg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Deletion != Applied || c.Timeout != Rejected || c.TimeoutUntil != nil || c.MessageActions != result.MessageActions || c.Result != result.Summary {
+		t.Fatalf("reopened case: deletion=%q timeout=%q until=%v", c.Deletion, c.Timeout, c.TimeoutUntil)
+	}
+	const want = "Mensaje eliminado · Aislamiento no aplicado"
+	if got := s.notice.Embeds[0].Description; !strings.Contains(got, want) {
+		t.Errorf("aviso: %q; debe incluir %q", got, want)
+	}
+}
+
 func TestActionPartialAndNotificationFailure(t *testing.T) {
 	dir := t.TempDir()
 	m := &Manager{cases: NewCaseStore(dir), GuildConfig: map[string]*Config{"2": {LogChannelID: "log"}}}
 	msg := &discordgo.Message{ID: "1", GuildID: "2", ChannelID: "3", Author: &discordgo.User{ID: "4"}}
+	msg.Content = "sensitive message"
 	s := &actionSession{deleteErr: errors.New("delete"), sendErr: errors.New("send")}
-	got := m.TakeAction(s, msg, "Spam", "sensitive detail", time.Minute, []byte("sensitive image"))
+	got := m.TakeAction(s, msg, "Spam", time.Minute)
 	if got.Deletion != Rejected || got.Timeout != Applied || got.TimeoutUntil == nil || !strings.Contains(got.Summary, fmt.Sprintf("Mensaje no eliminado · Aislamiento aplicado hasta <t:%d:f>", got.TimeoutUntil.Unix())) {
 		t.Fatal(got)
 	}
@@ -75,7 +106,7 @@ func TestTakeActionDoesNotRepeatAppliedSanctionsAfterNoticeFailure(t *testing.T)
 	m := &Manager{cases: NewCaseStore(dir), GuildConfig: map[string]*Config{"2": {LogChannelID: "staff"}}}
 	msg := &discordgo.Message{ID: "1", GuildID: "2", ChannelID: "3", Author: &discordgo.User{ID: "4"}}
 	s := &actionSession{sendErr: errors.New("staff notice rejected")}
-	m.TakeAction(s, msg, "Spam", "", time.Minute, nil)
+	m.TakeAction(s, msg, "Spam", time.Minute)
 	if s.sends != 1 || s.noticeChannel != "staff" || s.deletes != 1 || s.timeouts != 1 {
 		t.Fatalf("first delivery: deletes=%d timeouts=%d notices=%d channel=%q", s.deletes, s.timeouts, s.sends, s.noticeChannel)
 	}
@@ -88,7 +119,7 @@ func TestTakeActionDoesNotRepeatAppliedSanctionsAfterNoticeFailure(t *testing.T)
 	if c.Deletion != Applied || c.Timeout != Applied || c.TimeoutUntil == nil || !c.TimeoutUntil.Equal(s.timeoutUntil) || s.timeoutUntil.IsZero() {
 		t.Fatalf("reopened case: %+v; want both actions applied until %v", c.MessageActions, s.timeoutUntil)
 	}
-	reopened.TakeAction(s, msg, "Spam", "", time.Minute, nil)
+	reopened.TakeAction(s, msg, "Spam", time.Minute)
 	if s.deletes != 1 || s.timeouts != 1 || s.sends != 1 {
 		t.Fatalf("after redelivery: deletes=%d timeouts=%d; want one each", s.deletes, s.timeouts)
 	}
@@ -109,7 +140,7 @@ func TestKickAndPurgePersistsKickFailure(t *testing.T) {
 			m := &Manager{cases: NewCaseStore(dir)}
 			msg := &discordgo.Message{ID: "1", GuildID: "2", ChannelID: "3", Author: &discordgo.User{ID: "4"}}
 			s := &actionSession{kickErr: tc.err}
-			result := m.KickAndPurge(s, msg, "Scam", "", nil)
+			result := m.KickAndPurge(s, msg, "Scam")
 			m = &Manager{cases: NewCaseStore(dir)}
 			c, err := m.GetCase(msg.GuildID, msg.ID)
 			if err != nil {
@@ -122,7 +153,7 @@ func TestKickAndPurgePersistsKickFailure(t *testing.T) {
 				t.Fatalf("unexpected summary: returned %q, reopened %q", result.Summary, c.Result)
 			}
 			// Redelivery after restart must not retry an uncertain or rejected kick.
-			m.KickAndPurge(s, msg, "Scam", "", nil)
+			m.KickAndPurge(s, msg, "Scam")
 			if s.kicks != 1 || s.channelLists != 0 || s.deletes != 1 {
 				t.Fatalf("kicks=%d, purge scans=%d, message deletes=%d", s.kicks, s.channelLists, s.deletes)
 			}
@@ -135,13 +166,13 @@ func TestKickFailureAndIncompletePurge(t *testing.T) {
 	m.GuildConfig["2"].LogChannelID = "log"
 	msg := coverageMessage("")
 	s := &actionSession{kickErr: errors.New("kick")}
-	got := m.KickAndPurge(s, msg, "Scam", "", nil)
+	got := m.KickAndPurge(s, msg, "Scam")
 	if !strings.Contains(got.Summary, "Expulsión no aplicada") || !strings.Contains(got.Summary, "Purga no intentada") || s.sends != 1 {
 		t.Fatal(got)
 	}
 	msg.ID = "6"
 	s = &actionSession{messagesErr: errors.New("fetch")}
-	got = m.KickAndPurge(s, msg, "Scam", "", nil)
+	got = m.KickAndPurge(s, msg, "Scam")
 	if !strings.Contains(got.Summary, "Expulsión aplicada") || !strings.Contains(got.Summary, "Purga incompleta") {
 		t.Fatal(got)
 	}
@@ -185,7 +216,7 @@ func TestKickAndPurgeCountsOnlyConfirmedDeletes(t *testing.T) {
 	m := &Manager{cases: NewCaseStore(dir), GuildConfig: map[string]*Config{"2": {LogChannelID: "staff"}}}
 	msg := &discordgo.Message{ID: "10", GuildID: "2", ChannelID: "c", Author: &discordgo.User{ID: "4"}}
 	s := &partialPurgeSession{}
-	result := m.KickAndPurge(s, msg, "Scam", "", nil)
+	result := m.KickAndPurge(s, msg, "Scam")
 
 	if !slices.Equal(s.reads, []string{"hidden:100:::", "c:100:::"}) {
 		t.Fatalf("unexpected channel reads: %v", s.reads)
