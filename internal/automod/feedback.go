@@ -26,16 +26,16 @@ func (m *Manager) feedbackCounts(guild string) (int, int, error) {
 	return m.feedback(guild, "", feedback{})
 }
 func (m *Manager) feedback(guild, id string, item feedback) (fp, fn int, err error) {
-	err = m.cases.transact(guild, func(_ map[string]Case) (bool, error) {
+	err = m.cases.withWriter(guild, func() error {
 		path := filepath.Join(m.cases.dir, guild+".feedback.json")
 		reports := map[string]feedback{}
 		b, e := os.ReadFile(path)
 		if e == nil {
 			if json.Unmarshal(b, &reports) != nil || reports == nil {
-				return false, errors.New("reportes ilegibles")
+				return errors.New("reportes ilegibles")
 			}
 		} else if !os.IsNotExist(e) {
-			return false, e
+			return e
 		}
 		if id != "" {
 			reports[id] = item
@@ -55,9 +55,9 @@ func (m *Manager) feedback(guild, id string, item feedback) (fp, fn int, err err
 			}
 		}
 		if dirty {
-			return false, writeJSON(path, reports)
+			return writeJSON(path, reports)
 		}
-		return false, nil
+		return nil
 	})
 	return
 }

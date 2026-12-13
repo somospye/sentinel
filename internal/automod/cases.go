@@ -1,13 +1,13 @@
 package automod
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
-
 	"sync"
 	"time"
 
@@ -34,6 +34,11 @@ type Case struct {
 type CaseStore struct {
 	dir string
 	mu  sync.Mutex
+	// Only the last file. Compare bytes, not timestamps, so we see revocations
+	// even when a second writer replaces the file within one clock tick.
+	guild   string
+	raw     []byte
+	decoded map[string]Case
 }
 
 func NewCaseStore(dir string) *CaseStore { return &CaseStore{dir: dir} }
@@ -49,8 +54,8 @@ func validID(s string) bool {
 	return len(s) <= 20
 }
 
-// transact uses a fail-closed cross-process lock. An orphan lock requires operator recovery.
-func (cs *CaseStore) transact(guild string, fn func(map[string]Case) (bool, error)) error {
+// withWriter uses a fail-closed cross-process lock. An orphan lock requires operator recovery.
+func (cs *CaseStore) withWriter(guild string, fn func() error) error {
 	if cs == nil || !validID(guild) {
 		return errors.New("invalid guild or unavailable case store")
 	}
@@ -66,34 +71,58 @@ func (cs *CaseStore) transact(guild string, fn func(map[string]Case) (bool, erro
 	}
 	f.Close()
 	defer os.Remove(lock)
-	path := filepath.Join(cs.dir, guild+".json")
-	cases := map[string]Case{}
-	b, err := os.ReadFile(path)
-	if err == nil {
-		if err = json.Unmarshal(b, &cases); err != nil {
+	return fn()
+}
+
+// Caller holds mu. writeJSON replaces a complete file; views need no .lock.
+func (cs *CaseStore) read(guild string) (map[string]Case, error) {
+	if !validID(guild) {
+		return nil, errors.New("invalid guild")
+	}
+	b, err := os.ReadFile(filepath.Join(cs.dir, guild+".json"))
+	if os.IsNotExist(err) {
+		return map[string]Case{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if cs.guild == guild && bytes.Equal(cs.raw, b) {
+		return cs.decoded, nil
+	}
+	var cases map[string]Case
+	if err := json.Unmarshal(b, &cases); err != nil {
+		return nil, err
+	}
+	if cases == nil {
+		return nil, errors.New("invalid case data")
+	}
+	cs.guild, cs.raw, cs.decoded = guild, b, cases
+	return cases, nil
+}
+
+func (cs *CaseStore) transact(guild string, fn func(map[string]Case) (bool, error)) error {
+	return cs.withWriter(guild, func() error {
+		cases, err := cs.read(guild)
+		if err != nil {
 			return err
 		}
-		if cases == nil {
-			return errors.New("invalid case data")
+		changed, err := fn(cases)
+		if !changed {
+			return err
 		}
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	changed, err := fn(cases)
-	if err != nil {
-		return err
-	}
-	if !changed {
-		return nil
-	}
-	// Retain unresolved cases indefinitely; prune completed cases after 90 days.
-	cutoff := time.Now().Add(-90 * 24 * time.Hour)
-	for id, c := range cases {
-		if c.Status != "pending" && c.Status != "executing" && c.UpdatedAt.Before(cutoff) {
-			delete(cases, id)
+		// The map now differs from disk even if the write fails.
+		cs.guild, cs.raw, cs.decoded = "", nil, nil
+		if err != nil {
+			return err
 		}
-	}
-	return writeJSON(path, cases)
+		cutoff := time.Now().Add(-90 * 24 * time.Hour)
+		for id, c := range cases {
+			if c.Status != "pending" && c.Status != "executing" && c.UpdatedAt.Before(cutoff) {
+				delete(cases, id)
+			}
+		}
+		return writeJSON(filepath.Join(cs.dir, guild+".json"), cases)
+	})
 }
 
 var errDuplicateCase = errors.New("caso ya registrado")
@@ -156,35 +185,60 @@ func (cs *CaseStore) create(c Case) error {
 		return true, nil
 	})
 }
-func (cs *CaseStore) Get(guild, id string) (Case, error) {
-	var out Case
-	err := cs.transact(guild, func(all map[string]Case) (bool, error) {
-		var ok bool
-		out, ok = all[id]
-		if !ok {
-			return false, errors.New("case not found")
-		}
-		return false, nil
-	})
-	return out, err
+
+// Do not hand pointers into the cached snapshot to callers.
+func (c Case) copy() Case {
+	if c.Purge != nil {
+		p := *c.Purge
+		c.Purge = &p
+	}
+	if c.TimeoutUntil != nil {
+		t := *c.TimeoutUntil
+		c.TimeoutUntil = &t
+	}
+	return c
 }
+
+func (cs *CaseStore) Get(guild, id string) (Case, error) {
+	if cs == nil {
+		return Case{}, errors.New("unavailable case store")
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	all, err := cs.read(guild)
+	if err != nil {
+		return Case{}, err
+	}
+	c, ok := all[id]
+	if !ok {
+		return Case{}, errors.New("case not found")
+	}
+	return c.copy(), nil
+}
+
 func (cs *CaseStore) List(guild, user string, pending bool) ([]Case, error) {
+	if cs == nil {
+		return nil, errors.New("unavailable case store")
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	all, err := cs.read(guild)
+	if err != nil {
+		return nil, err
+	}
 	var out []Case
-	err := cs.transact(guild, func(all map[string]Case) (bool, error) {
-		for _, c := range all {
-			if (user == "" || c.UserID == user) && (!pending || c.Status == "pending") {
-				out = append(out, c)
-			}
+	for _, c := range all {
+		if (user == "" || c.UserID == user) && (!pending || c.Status == "pending") {
+			out = append(out, c.copy())
 		}
-		return false, nil
-	})
+	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
 			return out[i].ID > out[j].ID
 		}
 		return out[i].CreatedAt.After(out[j].CreatedAt)
 	})
-	return out, err
+	return out, nil
 }
 func (cs *CaseStore) transition(guild, id, from, to, reviewer string, result ActionResult) error {
 	return cs.transact(guild, func(all map[string]Case) (bool, error) {

@@ -44,31 +44,38 @@ func TestCaseIsolationAndPersistence(t *testing.T) {
 		t.Fatalf("list: %+v %v", list, err)
 	}
 }
-func TestCaseClaimOnlyOnce(t *testing.T) {
-	s := NewCaseStore(t.TempDir())
-	if err := s.create(Case{ID: "1", GuildID: "2", UserID: "3", Status: "pending"}); err != nil {
+func TestCaseReadsDoNotAuthorizeWrites(t *testing.T) {
+	m := coverageManager(t)
+	msg := coverageMessage("")
+	m.review(nil, msg, ScamImageReason, false)
+	if err := os.WriteFile(filepath.Join(m.cases.dir, "2.lock"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	success := 0
-	for n := 0; n < 20; n++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if s.transition("2", "1", "pending", "executing", "4", ActionResult{Summary: "claimed"}) == nil {
-				mu.Lock()
-				success++
-				mu.Unlock()
-			}
-		}()
+	if _, err := m.GetCase("2", "1"); err != nil {
+		t.Fatal(err)
 	}
-	wg.Wait()
-	if success != 1 {
-		t.Fatalf("claims: %d", success)
+	s := &actionSession{}
+	if m.ConfirmCase(s, "2", "1", "8") == nil || s.kicks != 0 {
+		t.Fatal("kick while locked")
 	}
-	if err := NewCaseStore(s.dir).transition("2", "1", "pending", "executing", "4", ActionResult{}); err == nil {
-		t.Fatal("claim repeated after restart")
+	if err := os.Remove(filepath.Join(m.cases.dir, "2.lock")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewCaseStore(m.cases.dir).invalidateConfirmation(msg); err != nil {
+		t.Fatal(err)
+	}
+	c, err := m.GetCase("2", "1")
+	if err != nil || !c.ReviewOnly || m.ConfirmCase(s, "2", "1", "8") == nil || s.kicks != 0 {
+		t.Fatal("stale permission after external write")
+	}
+	if err := os.WriteFile(filepath.Join(m.cases.dir, "2.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.GetCase("2", "1"); err == nil {
+		t.Fatal("read invalid data")
+	}
+	if err := m.RecordFeedback("2", "1", "8", "fp"); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -111,9 +118,15 @@ func TestConfirmCaseKicksOnlyOnce(t *testing.T) {
 	case err := <-first:
 		t.Fatalf("first confirmation returned without requesting a kick: %v", err)
 	}
-	if err := m.ConfirmCase(s, c.GuildID, c.ID, "5"); err == nil {
-		t.Error("second moderator confirmed the in-flight case")
+	var others sync.WaitGroup
+	for range 20 {
+		others.Go(func() {
+			if err := m.ConfirmCase(s, c.GuildID, c.ID, "5"); err == nil {
+				t.Error("another moderator confirmed the in-flight case")
+			}
+		})
 	}
+	others.Wait()
 	unblock()
 	if err := <-first; err != nil {
 		t.Fatal(err)
