@@ -13,9 +13,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"golang.org/x/image/font"
@@ -126,6 +128,86 @@ func TestNativeSafetyModels(t *testing.T) {
 		t.Fatalf("inference: %+v", r)
 	}
 	t.Logf("completed: %v", r.complete)
+}
+
+// Run only with an external, labelled corpus. Never print filenames or image data.
+func TestNativeVisualCorpus(t *testing.T) {
+	root := os.Getenv("SENTINEL_VISUAL_CORPUS")
+	if root == "" {
+		t.Skip("set SENTINEL_VISUAL_CORPUS to an absolute path")
+	}
+	if !filepath.IsAbs(root) {
+		t.Fatal("corpus path must be absolute")
+	}
+	t.Chdir("../..")
+	ort.SetSharedLibraryPath(GetSharedLibPath())
+	if err := ort.InitializeEnvironment(); err != nil {
+		t.Fatal(err)
+	}
+	defer ort.DestroyEnvironment()
+	m := NewManager(filepath.Join(t.TempDir(), "config.json"))
+	defer m.CloseImages()
+	cfg := Config{NSFWDetection: true, GoreDetection: true, ViolenceDetection: true, SensitiveDetection: true}
+	m.GuildConfig["2"] = &cfg
+	original := DownloadImage
+	defer func() { DownloadImage = original }()
+	DownloadImage = loadImage
+	id := 0
+	for _, label := range []string{"sexual", "gore", "neutral"} {
+		dir := filepath.Join(root, label)
+		files, err := os.ReadDir(dir)
+		if err != nil || len(files) == 0 {
+			t.Fatalf("missing or empty %s directory", label)
+		}
+		var sexual, gore, reviews, sanctions int
+		for i, f := range files {
+			post := func(age time.Duration) (string, *actionSession) {
+				id++
+				msg := coverageMessage(filepath.Join(dir, f.Name()))
+				msg.ID, msg.Author.ID = strconv.Itoa(id), strconv.Itoa(id)
+				msg.Member = &discordgo.Member{JoinedAt: time.Now().Add(-age)}
+				s := &actionSession{}
+				m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: msg})
+				m.imageJobs.active.Wait()
+				return msg.Author.ID, s
+			}
+			user, member := post(30 * 24 * time.Hour)
+			_, recent := post(time.Hour)
+			cases, err := m.ListCases("2", user, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reason := ""
+			if len(cases) == 1 {
+				reviews++
+				reason = cases[0].Reason
+			}
+			if strings.Contains(reason, "SEXUAL") {
+				sexual++
+			}
+			if strings.Contains(reason, "GORE") {
+				gore++
+			}
+			if member.deletes+member.timeouts+member.kicks != 0 || recent.kicks != 0 {
+				t.Errorf("%s #%d: unexpected sanction", label, i+1)
+			}
+			if recent.deletes+recent.timeouts > 0 {
+				sanctions++
+				if label != "sexual" || recent.deletes != 1 || recent.timeouts != 1 || !strings.HasPrefix(reason, "SEXUAL") || !strings.Contains(reason, "7 días") {
+					t.Errorf("%s #%d: inconsistent NSFW decision, review: %q", label, i+1, reason)
+				}
+			}
+		}
+		t.Logf("%s: n=%d sexual=%d gore=%d reviews=%d sanctions=%d", label, len(files), sexual, gore, reviews, sanctions)
+		if label == "sexual" && sexual == 0 || label == "gore" && gore == 0 {
+			t.Errorf("no %s cases detected", label)
+		}
+	}
+	m.monitor.update("2", func(c *coverage) {
+		if c.Images != id || c.Pending != 0 || c.Errors != 0 {
+			t.Errorf("incomplete evaluation: %+v", c)
+		}
+	})
 }
 
 // Only the native smoke test needs the deployment layout and real model.

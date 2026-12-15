@@ -181,11 +181,29 @@ func TestCacheIsolationAndOCRCombination(t *testing.T) {
 }
 
 func TestIndependentGraphicPolicy(t *testing.T) {
-	v := visualScores{"gore": 0.4, "violence": 0.3, "sensitive": 0.201, "neutral": 0.2}
-	for cfg, want := range map[Config]string{{}: "", {GoreDetection: true}: "GORE", {ViolenceDetection: true}: "VIOLENCIA", {SensitiveDetection: true}: "SUSPICIOUS"} {
-		if !strings.HasPrefix(v.category(cfg), want) || want == "" && v.category(cfg) != "" {
-			t.Error(cfg)
+	v := visualScores{"gore": 0.4, "violence": 0.3, "sensitive": 0.25, "neutral": 0.2}
+	for cfg, want := range map[Config]string{{}: "", {GoreDetection: true}: "GORE", {ViolenceDetection: true}: "VIOLENCIA", {SensitiveDetection: true}: "SENSIBLE"} {
+		if got := v.category(cfg); got != want {
+			t.Errorf("%+v: got %q, want %q", cfg, got, want)
 		}
+	}
+	for _, score := range []float32{0.194, 0.2, 0.206} {
+		v["gore"] = score
+		if got := v.category(Config{GoreDetection: true}); got != "" {
+			t.Errorf("near-neutral score %f reported as %q", score, got)
+		}
+	}
+}
+
+func TestVisualReviewKeepsBothSignals(t *testing.T) {
+	m := coverageManager(t)
+	cfg := m.ConfigFor("2")
+	s := &actionSession{}
+	m.beginImages("2", cfg, 2)
+	m.resolve(s, coverageMessage(""), imagePolicy{cfg: cfg}, []scan{{graphic: "GORE"}, {sexual: true}})
+	c, err := m.GetCase("2", "1")
+	if err != nil || !c.ReviewOnly || !strings.HasPrefix(c.Reason, "SEXUAL") || !strings.Contains(c.Reason, "GORE") || s.kicks+s.deletes+s.timeouts != 0 {
+		t.Fatalf("expected both signals, no sanctions: %+v, %v", c, err)
 	}
 }
 

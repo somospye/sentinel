@@ -6,6 +6,8 @@ import (
 	"image"
 	"image/draw"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -111,7 +113,8 @@ func (m *Manager) infer(guild string, img image.Image, cfg Config) scan {
 			r.failure = "fallo NSFW"
 		} else {
 			r.complete["sexual"] = true
-			r.sexual = hit && score >= 0.9
+			// ViT also scores some sports photos above 0.90. Keep those in review.
+			r.sexual = hit && score >= 0.99
 			r.ambiguous = score >= 0.35 && !r.sexual
 		}
 	}
@@ -162,7 +165,7 @@ type imagePolicy struct {
 	cfg                             Config
 	risk                            int
 	textAction, storeFailed, legacy bool
-	textFailure                     string
+	textFailure, reviewReason       string
 	revision                        time.Time
 }
 
@@ -180,7 +183,8 @@ func (m *Manager) analyzeImages(s BotSession, msg *discordgo.Message, policy ima
 	path, err := m.beginJournal(meta, len(urls))
 	if err != nil {
 		policy.legacy = false
-		m.alert(s, meta, "registro de análisis no disponible")
+		policy.reviewReason = "registro de análisis no disponible"
+		m.alert(s, meta, policy.reviewReason)
 	}
 	finish := func(results []scan) {
 		if !m.resolve(s, meta, policy, results) {
@@ -228,7 +232,8 @@ func (m *Manager) analyzeImages(s BotSession, msg *discordgo.Message, policy ima
 func (m *Manager) resolve(s BotSession, msg *discordgo.Message, policy imagePolicy, results []scan) bool {
 	cfg := policy.cfg
 	var scam, sexual, ambiguous bool
-	var failure, graphic string
+	var failure string
+	var graphics []string
 	var ocr int
 	for _, r := range results {
 		m.endImage(msg.GuildID, cfg, r)
@@ -238,8 +243,8 @@ func (m *Manager) resolve(s BotSession, msg *discordgo.Message, policy imagePoli
 		if r.failure != "" {
 			failure = r.failure
 		}
-		if r.graphic != "" && (graphic == "" || r.graphic == "GORE") {
-			graphic = r.graphic
+		if r.graphic != "" && !slices.Contains(graphics, r.graphic) {
+			graphics = append(graphics, r.graphic)
 		}
 		ocr = max(ocr, r.ocrRisk)
 	}
@@ -266,10 +271,23 @@ func (m *Manager) resolve(s BotSession, msg *discordgo.Message, policy imagePoli
 		return m.review(nil, msg, "ERROR · análisis incompleto: "+failure, true)
 	case sexual && !manual && !cfg.ReviewSexual:
 		return !m.TakeAction(s, msg, "Contenido NSFW", 7*24*time.Hour).storeFailed
-	case graphic != "":
-		return m.review(s, msg, graphic+" · revisión visual", true)
-	case sexual || ambiguous:
-		return m.review(s, msg, "SEXUAL · revisión visual", true)
+	case sexual || ambiguous || len(graphics) > 0:
+		why := "solo revisión visual"
+		if sexual {
+			graphics = append([]string{"SEXUAL (señal alta)"}, graphics...)
+			switch {
+			case cfg.ReviewSexual:
+				why = "revisión NSFW activada en el servidor"
+			case !current || cfg != latest:
+				why = "cambió el mensaje o la configuración"
+			case policy.reviewReason != "":
+				why = policy.reviewReason
+			}
+		} else if ambiguous {
+			graphics = append(graphics, "SEXUAL (señal incierta)")
+			why = "señal insuficiente para sancionar"
+		}
+		return m.review(s, msg, strings.Join(graphics, " + ")+" · "+why, true)
 	case policy.risk+ocr >= reviewThreshold:
 		return m.review(s, msg, "Posible estafa · texto/OCR", true)
 	default:

@@ -13,12 +13,12 @@ import (
 	ort "github.com/yalue/onnxruntime_go"
 )
 
-// CLIP similarities are not probabilities. Compare against neutral controls;
-// close calls are only grounds for a human to look at the original message.
+// CLIP similarities are not probabilities. Require a clear lead over the
+// neutral controls before naming a category, even for manual review.
 type visualScores map[string]float32
 
 func (v visualScores) category(c Config) string {
-	best := v["neutral"] - 0.01
+	best := v["neutral"] + 0.025
 	label := ""
 	for _, p := range []struct {
 		key, reason string
@@ -29,9 +29,6 @@ func (v visualScores) category(c Config) string {
 		if score, ok := v[p.key]; ok && p.enabled && score > best {
 			best, label = score, p.reason
 		}
-	}
-	if label != "" && best < v["neutral"]+0.01 {
-		return "SUSPICIOUS · " + label
 	}
 	return label
 }
