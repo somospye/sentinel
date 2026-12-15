@@ -1,12 +1,9 @@
 package automod
 
 import (
-	"bytes"
 	"fmt"
 	"image"
-	"image/draw"
 	_ "image/gif"
-	"image/jpeg"
 	_ "image/jpeg"
 	_ "image/png"
 	"math"
@@ -24,14 +21,17 @@ type ScamImage struct {
 }
 
 type ImageScanner interface {
-	Compare(img image.Image) (bool, string, float32, []byte)
+	CompareGuild(guild string, img image.Image) (bool, error)
 	LoadScamImages(dir string) error
 	Close()
 }
 
 type CLIPScanner struct {
-	scamImages []ScamImage
-	mu         sync.RWMutex
+	scamImages   []ScamImage
+	guildImages  map[string][]ScamImage
+	referenceErr error
+	guildErrors  map[string]error
+	mu           sync.RWMutex
 
 	session *AdvancedSessionWrapper
 }
@@ -43,34 +43,37 @@ type AdvancedSessionWrapper struct {
 	mu           sync.Mutex
 }
 
-func SessionWrapper() *AdvancedSessionWrapper {
+func SessionWrapper() (*AdvancedSessionWrapper, error) {
 	inputData := make([]float32, 3*224*224)
-	session, inputTensor, outputTensor := createCLIPSession(inputData)
+	session, inputTensor, outputTensor, err := createCLIPSession(inputData)
+	if err != nil {
+		return nil, err
+	}
 
 	return &AdvancedSessionWrapper{
 		session:      session,
 		inputTensor:  inputTensor,
 		outputTensor: outputTensor,
-	}
+	}, nil
 }
 
-func (s *AdvancedSessionWrapper) Run(img image.Image) []float32 {
+func (s *AdvancedSessionWrapper) Run(img image.Image) ([]float32, error) {
 	data := preprocess(img)
-	
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	
+
 	copy(s.inputTensor.GetData(), data)
 
 	if err := s.session.Run(); err != nil {
-		panic(err)
+		return nil, err
 	}
 
 	embedding := s.outputTensor.GetData()
 	out := make([]float32, len(embedding))
 	copy(out, embedding)
 	normalize(out)
-	return out
+	return out, nil
 }
 
 func (s *AdvancedSessionWrapper) Close() {
@@ -80,9 +83,16 @@ func (s *AdvancedSessionWrapper) Close() {
 }
 
 func CLIPScan() *CLIPScanner {
+	session, err := SessionWrapper()
+	if err != nil {
+		fmt.Printf("Modelo de imágenes no disponible: %v\n", err)
+		return nil
+	}
 	return &CLIPScanner{
-		scamImages: []ScamImage{},
-		session:    SessionWrapper(),
+		scamImages:  []ScamImage{},
+		guildImages: make(map[string][]ScamImage),
+		guildErrors: make(map[string]error),
+		session:     session,
 	}
 }
 
@@ -93,100 +103,68 @@ func (c *CLIPScanner) Close() {
 func (c *CLIPScanner) LoadScamImages(dir string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
+		c.mu.Lock()
+		c.referenceErr = err
+		c.mu.Unlock()
 		return err
 	}
 
 	var loaded []ScamImage
-	sem := make(chan struct{}, runtime.NumCPU())
-
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
 		}
-
-		wg.Add(1)
-		sem <- struct{}{}
-
-		go func(entry os.DirEntry) {
-			defer wg.Done()
-			defer func() { <-sem }()
-
-			path := filepath.Join(dir, entry.Name())
-			img, err := loadImage(path)
-			if err != nil {
-				fmt.Printf("Error cargando %s: %v\n", path, err)
-				return
-			}
-
-			emb := c.session.Run(img)
-			img = nil
-
-			mu.Lock()
-			loaded = append(loaded, ScamImage{
-				Name:      entry.Name(),
-				Embedding: emb,
-			})
-			mu.Unlock()
-		}(entry)
+		img, err := loadImage(filepath.Join(dir, entry.Name()))
+		var emb []float32
+		if err == nil {
+			emb, err = c.session.Run(img)
+		}
+		if err != nil {
+			c.mu.Lock()
+			c.referenceErr = err
+			c.mu.Unlock()
+			return err
+		}
+		loaded = append(loaded, ScamImage{entry.Name(), emb})
 	}
-
-	wg.Wait()
-
 	c.mu.Lock()
 	c.scamImages = loaded
+	c.referenceErr = nil
 	c.mu.Unlock()
 
 	fmt.Printf("Cargadas %d imágenes de scam (CLIP)\n", len(loaded))
 	return nil
 }
 
-func (c *CLIPScanner) Compare(img image.Image) (bool, string, float32, []byte) {
-	emb := c.session.Run(img)
-
+func (c *CLIPScanner) CompareGuild(guild string, img image.Image) (bool, error) {
+	emb, err := c.session.Run(img)
+	if err != nil {
+		return false, err
+	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-
-	var bestScore float32
-	var bestName string
-	var bestImg image.Image
-
-	for _, scam := range c.scamImages {
-		score := cosineSimilarity(emb, scam.Embedding)
-		if score > bestScore {
-			bestScore = score
-			bestName = scam.Name
-			bestImg = img
+	if c.referenceErr != nil {
+		return false, c.referenceErr
+	}
+	if err := c.guildErrors[guild]; err != nil {
+		return false, err
+	}
+	for _, catalog := range [][]ScamImage{c.scamImages, c.guildImages[guild]} {
+		for _, ref := range catalog {
+			if cosineSimilarity(emb, ref.Embedding) > 0.95 {
+				return true, nil
+			}
 		}
 	}
-
-	if bestScore > 0.95 {
-		// generar crop central
-		bounds := bestImg.Bounds()
-		w, h := bounds.Dx(), bounds.Dy()
-		cropSize := int(float64(min(w, h)) * 0.65)
-		if cropSize < 100 {
-			cropSize = min(w, h)
-		}
-
-		startX := bounds.Min.X + (w-cropSize)/2
-		startY := bounds.Min.Y + (h-cropSize)/2
-		cropRect := image.Rect(0, 0, cropSize, cropSize)
-		cropped := image.NewRGBA(cropRect)
-		draw.Draw(cropped, cropRect, bestImg, image.Point{startX, startY}, draw.Src)
-
-		var buf bytes.Buffer
-		jpeg.Encode(&buf, cropped, &jpeg.Options{Quality: 75})
-
-		return true, bestName, bestScore, buf.Bytes()
-	}
-
-	return false, "", bestScore, nil
+	return false, nil
 }
 
 const nsfwModelPath = "models/vit_nsfw.onnx"
+
+type NSFWClassifier interface {
+	Classify(image.Image) (bool, float32, error)
+	Close()
+}
 
 type NSFWDetector struct {
 	session      *ort.AdvancedSession
@@ -324,18 +302,20 @@ func createCLIPSession(imageData []float32) (
 	*ort.AdvancedSession,
 	*ort.Tensor[float32],
 	*ort.Tensor[float32],
+	error,
 ) {
 	inputShape := ort.NewShape(1, 3, 224, 224)
 	outputShape := ort.NewShape(1, 1000)
 
 	inputTensor, err := ort.NewTensor(inputShape, imageData)
 	if err != nil {
-		panic(fmt.Errorf("failed to create input tensor: %w", err))
+		return nil, nil, nil, err
 	}
 
 	outputTensor, err := ort.NewEmptyTensor[float32](outputShape)
 	if err != nil {
-		panic(fmt.Errorf("failed to create output tensor: %w", err))
+		inputTensor.Destroy()
+		return nil, nil, nil, err
 	}
 
 	session, err := ort.NewAdvancedSession(
@@ -348,10 +328,12 @@ func createCLIPSession(imageData []float32) (
 	)
 
 	if err != nil {
-		panic(err)
+		inputTensor.Destroy()
+		outputTensor.Destroy()
+		return nil, nil, nil, err
 	}
 
-	return session, inputTensor, outputTensor
+	return session, inputTensor, outputTensor, nil
 }
 
 func normalize(v []float32) {
@@ -360,6 +342,9 @@ func normalize(v []float32) {
 		sum += x * x
 	}
 	norm := float32(math.Sqrt(float64(sum)))
+	if norm == 0 {
+		return
+	}
 	for i := range v {
 		v[i] /= norm
 	}

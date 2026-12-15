@@ -19,7 +19,7 @@ Antes de comenzar, asegúrate de leer y seguir todas las instrucciones de este d
 
 4. **Instala dependencias**:
    ```bash
-   go mod tidy
+   go mod download
    ```
 
 5. **Configura [Lefthook](https://github.com/evilmartians/lefthook)**:
@@ -56,7 +56,7 @@ BOT_TOKEN=DISCORD_TOKEN
 Para ejecutar el bot en modo desarrollo:
 
 ```bash
-go run main.go
+go run .
 ```
 
 Para compilar un binario:
@@ -66,6 +66,10 @@ go build -o sentinel .
 ```
 
 ---
+
+## Verificación local
+
+Con CGO y un compilador C disponibles, ejecuta `gofmt -l .`, `go test ./...`, `go test -race ./...`, `go vet ./...` y `go build -mod=readonly ./...`. Las pruebas de moderación usan sesiones simuladas y no requieren token. Para probar también el runtime y el modelo de scam del checkout, ejecuta `go test -tags=native -run TestNativeScamInference ./internal/automod`. Un resultado local no sustituye la prueba de permisos, jerarquía y confirmaciones en un servidor de pruebas autorizado.
 
 ## 🔀 Pull Requests
 

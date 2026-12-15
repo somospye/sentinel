@@ -3,3 +3,9 @@
 .env.example
 sentinel.exe
 scripts/
+data/
+config*.json
+analysis/
+cases/
+references/
+scam-domains.txt

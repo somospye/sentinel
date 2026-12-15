@@ -2,13 +2,10 @@ package main
 
 import (
 	"fmt"
-	"io"
 	"log"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -47,12 +44,26 @@ func main() {
 		log.Fatalf("Error creando sesión de Discord: %v", err)
 	}
 
-	manager := automod.NewManager("./config.json")
+	dataDir := os.Getenv("SENTINEL_DATA_DIR")
+	if dataDir == "" {
+		dataDir = "."
+	}
+	if err := os.MkdirAll(dataDir, 0700); err != nil {
+		log.Fatal(err)
+	}
+	manager := automod.NewManager(filepath.Join(dataDir, "config.json"))
+	if err := manager.ConfigError(); err != nil {
+		log.Fatalf("Configuración ilegible: no se iniciará la moderación: %v", err)
+	}
 	scamPath := "./assets/scam"
-	err = manager.Scanner.LoadScamImages(scamPath)
+	if manager.Scanner != nil {
+		err = manager.Scanner.LoadScamImages(scamPath)
+	}
 	if err != nil {
 		log.Printf("Advertencia: Error cargando imágenes de scam (%v)", err)
 	}
+
+	manager.LoadGuildReferences()
 
 	dg.AddHandler(func(s *discordgo.Session, m *discordgo.MessageCreate) {
 		manager.AnalyzeMessage(s, m)
@@ -63,142 +74,45 @@ func main() {
 	})
 
 	dg.AddHandler(func(s *discordgo.Session, i *discordgo.InteractionCreate) {
+		if i.GuildID == "" || i.Member == nil || i.Member.User == nil {
+			if i.Type == discordgo.InteractionApplicationCommand || i.Type == discordgo.InteractionMessageComponent {
+				privateReply(s, i, "Usa este comando dentro de tu servidor.")
+			}
+			return
+		}
+		if i.Type == discordgo.InteractionMessageComponent {
+			if strings.HasPrefix(i.MessageComponentData().CustomID, "case:") {
+				handleCases(s, i, manager)
+				return
+			}
+			if strings.HasPrefix(i.MessageComponentData().CustomID, "cfg:") {
+				handleConfig(s, i, manager, ownerID)
+			}
+			return
+		}
 		if i.Type != discordgo.InteractionApplicationCommand {
 			return
 		}
-
 		data := i.ApplicationCommandData()
 		switch data.Name {
-		case "set":
-			if i.Member.User.ID != ownerID {
-				s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-					Type: discordgo.InteractionResponseChannelMessageWithSource,
-					Data: &discordgo.InteractionResponseData{
-						Content: "No tienes permiso para usar este comando.",
-						Flags:   discordgo.MessageFlagsEphemeral,
-					},
-				})
-				return
-			}
-			for _, opt := range data.Options {
-				switch opt.Name {
-				case "logs-sanctions":
-					channel := opt.ChannelValue(s)
-					manager.SetLogChannel(i.GuildID, channel.ID)
-					s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-						Type: discordgo.InteractionResponseChannelMessageWithSource,
-						Data: &discordgo.InteractionResponseData{
-							Content: fmt.Sprintf("Canal de logs de sanciones configurado a <#%s>", channel.ID),
-							Flags:   discordgo.MessageFlagsEphemeral,
-						},
-					})
-				case "logs-events":
-					channel := opt.ChannelValue(s)
-					manager.SetEventsChannel(i.GuildID, channel.ID)
-					s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-						Type: discordgo.InteractionResponseChannelMessageWithSource,
-						Data: &discordgo.InteractionResponseData{
-							Content: fmt.Sprintf("Canal de logs de eventos configurado a <#%s>", channel.ID),
-							Flags:   discordgo.MessageFlagsEphemeral,
-						},
-					})
-				case "nsfw-detection":
-					enabled := opt.BoolValue()
-					manager.SetNSFWDetection(i.GuildID, enabled)
-					status := "desactivada"
-					if enabled {
-						status = "activada"
-					}
-					s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-						Type: discordgo.InteractionResponseChannelMessageWithSource,
-						Data: &discordgo.InteractionResponseData{
-							Content: fmt.Sprintf("Detección de NSFW %s correctamente.", status),
-							Flags:   discordgo.MessageFlagsEphemeral,
-						},
-					})
-				}
-			}
-
+		case "casos", "moderacion":
+			handleCases(s, i, manager)
+		case "set", "config":
+			handleConfig(s, i, manager, ownerID)
 		case "add-scam":
-			adminID := os.Getenv("ADMIN_ID")
-			modID := os.Getenv("MOD_ID")
-			isAuthorized := i.Member.Permissions&discordgo.PermissionBanMembers != 0 ||
-				slices.Contains(i.Member.Roles, adminID) ||
-				slices.Contains(i.Member.Roles, modID)
-
-			if !isAuthorized {
-				s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-					Type: discordgo.InteractionResponseChannelMessageWithSource,
-					Data: &discordgo.InteractionResponseData{
-						Content: "No tienes permiso para agregar imágenes de scam. Se requiere rol de Admin, Mod o permiso de baneo.",
-						Flags:   discordgo.MessageFlagsEphemeral,
-					},
-				})
-				return
-			}
-			attachmentID := data.Options[0].Value.(string)
-			attachment := data.Resolved.Attachments[attachmentID]
-			if !strings.HasPrefix(attachment.ContentType, "image/") {
-				s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-					Type: discordgo.InteractionResponseChannelMessageWithSource,
-					Data: &discordgo.InteractionResponseData{
-						Content: "El archivo debe ser una imagen.",
-						Flags:   discordgo.MessageFlagsEphemeral,
-					},
-				})
-				return
-			}
-
-			resp, err := http.Get(attachment.URL)
-			if err != nil {
-				s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-					Type: discordgo.InteractionResponseChannelMessageWithSource,
-					Data: &discordgo.InteractionResponseData{
-						Content: "Error descargando la imagen.",
-						Flags:   discordgo.MessageFlagsEphemeral,
-					},
-				})
-				return
-			}
-			defer resp.Body.Close()
-
-			fileName := fmt.Sprintf("scam_%d%s", time.Now().Unix(), filepath.Ext(attachment.Filename))
-			out, err := os.Create(filepath.Join(scamPath, fileName))
-			if err != nil {
-				s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-					Type: discordgo.InteractionResponseChannelMessageWithSource,
-					Data: &discordgo.InteractionResponseData{
-						Content: "Error guardando el archivo.",
-						Flags:   discordgo.MessageFlagsEphemeral,
-					},
-				})
-				return
-			}
-			defer out.Close()
-			io.Copy(out, resp.Body)
-
-			manager.Scanner.LoadScamImages(scamPath)
-
-			s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-				Type: discordgo.InteractionResponseChannelMessageWithSource,
-				Data: &discordgo.InteractionResponseData{
-					Content: fmt.Sprintf("Imagen agregada a la lista de scams como `%s`.", fileName),
-				},
-			})
+			addScam(s, i, manager)
 		}
 	})
 
 	dg.AddHandler(func(s *discordgo.Session, r *discordgo.GuildRoleCreate) {
-		manager.LogEventWithAudit(s, r.GuildID, discordgo.AuditLogActionRoleCreate, &discordgo.MessageEmbed{
-			Title:       "🆕 Rol Creado",
-			Description: fmt.Sprintf("Nombre: %s\nID: %s", r.Role.Name, r.Role.ID),
-			Color:       0x2ecc71,
-			Timestamp:   time.Now().Format(time.RFC3339),
-		})
+		logRoleCreate(s, r, manager)
 	})
 
 	dg.AddHandler(func(s *discordgo.Session, r *discordgo.GuildRoleDelete) {
-		manager.LogEventWithAudit(s, r.GuildID, discordgo.AuditLogActionRoleDelete, &discordgo.MessageEmbed{
+		if r == nil {
+			return
+		}
+		manager.LogEventWithTargetAudit(s, r.GuildID, discordgo.AuditLogActionRoleDelete, r.RoleID, &discordgo.MessageEmbed{
 			Title:       "🗑️ Rol Eliminado",
 			Description: fmt.Sprintf("ID: %s", r.RoleID),
 			Color:       0xe74c3c,
@@ -207,16 +121,21 @@ func main() {
 	})
 
 	dg.AddHandler(func(s *discordgo.Session, r *discordgo.GuildRoleUpdate) {
-		auditLog, err := s.GuildAuditLog(r.GuildID, "", "", int(discordgo.AuditLogActionRoleUpdate), 1)
+		if r == nil || r.GuildRole == nil || r.Role == nil {
+			return
+		}
+		entry := manager.FindAuditEntry(s, r.GuildID, discordgo.AuditLogActionRoleUpdate, r.Role.ID, time.Now())
 		changeDetail := fmt.Sprintf("Nombre: %s\nID: %s", r.Role.Name, r.Role.ID)
-		executor := "Desconocido"
+		executor := "No confirmado"
 
-		if err == nil && len(auditLog.AuditLogEntries) > 0 {
-			entry := auditLog.AuditLogEntries[0]
-			executor = fmt.Sprintf("<@%s>", entry.UserID)
+		if entry != nil {
+			executor = fmt.Sprintf("<@%s> (entrada de auditoría cercana; no confirmado)", entry.UserID)
 
 			var changes []string
 			for _, change := range entry.Changes {
+				if change == nil || change.Key == nil {
+					continue
+				}
 				key := string(*change.Key)
 				switch key {
 				case "name":
@@ -235,13 +154,13 @@ func main() {
 					}
 				case "hoist":
 					status := "No"
-					if change.NewValue.(bool) {
+					if value, ok := change.NewValue.(bool); ok && value {
 						status = "Si"
 					}
 					changes = append(changes, fmt.Sprintf("📁 **Mostrar por separado:** `%v`", status))
 				case "mentionable":
 					status := "No"
-					if change.NewValue.(bool) {
+					if value, ok := change.NewValue.(bool); ok && value {
 						status = "Si"
 					}
 					changes = append(changes, fmt.Sprintf("📢 **Mencionable:** `%v`", status))
@@ -263,7 +182,10 @@ func main() {
 	})
 
 	dg.AddHandler(func(s *discordgo.Session, c *discordgo.ChannelCreate) {
-		manager.LogEventWithAudit(s, c.GuildID, discordgo.AuditLogActionChannelCreate, &discordgo.MessageEmbed{
+		if c == nil || c.Channel == nil {
+			return
+		}
+		manager.LogEventWithTargetAudit(s, c.GuildID, discordgo.AuditLogActionChannelCreate, c.ID, &discordgo.MessageEmbed{
 			Title:       "🆕 Canal Creado",
 			Description: fmt.Sprintf("Nombre: <#%s>\nTipo: %v", c.ID, c.Type),
 			Color:       0x3498db,
@@ -272,7 +194,10 @@ func main() {
 	})
 
 	dg.AddHandler(func(s *discordgo.Session, c *discordgo.ChannelDelete) {
-		manager.LogEventWithAudit(s, c.GuildID, discordgo.AuditLogActionChannelDelete, &discordgo.MessageEmbed{
+		if c == nil || c.Channel == nil {
+			return
+		}
+		manager.LogEventWithTargetAudit(s, c.GuildID, discordgo.AuditLogActionChannelDelete, c.ID, &discordgo.MessageEmbed{
 			Title:       "🗑️ Canal Eliminado",
 			Description: fmt.Sprintf("Nombre: %s\nID: %s", c.Name, c.ID),
 			Color:       0xe67e22,
@@ -281,16 +206,21 @@ func main() {
 	})
 
 	dg.AddHandler(func(s *discordgo.Session, c *discordgo.ChannelUpdate) {
-		auditLog, err := s.GuildAuditLog(c.GuildID, "", "", int(discordgo.AuditLogActionChannelUpdate), 1)
+		if c == nil || c.Channel == nil {
+			return
+		}
+		entry := manager.FindAuditEntry(s, c.GuildID, discordgo.AuditLogActionChannelUpdate, c.ID, time.Now())
 		changeDetail := fmt.Sprintf("Nombre: <#%s>\nID: %s\nTipo: %v", c.ID, c.ID, c.Type)
-		executor := "Desconocido"
+		executor := "No confirmado"
 
-		if err == nil && len(auditLog.AuditLogEntries) > 0 {
-			entry := auditLog.AuditLogEntries[0]
-			executor = fmt.Sprintf("<@%s>", entry.UserID)
+		if entry != nil {
+			executor = fmt.Sprintf("<@%s> (entrada de auditoría cercana; no confirmado)", entry.UserID)
 
 			var changes []string
 			for _, change := range entry.Changes {
+				if change == nil || change.Key == nil {
+					continue
+				}
 				key := string(*change.Key)
 				switch key {
 				case "name":
@@ -326,33 +256,16 @@ func main() {
 	}
 
 	commands := []*discordgo.ApplicationCommand{
-		{
-			Name:        "set",
-			Description: "Configura canales de logs",
-			Options: []*discordgo.ApplicationCommandOption{
-				{
-					Type:        discordgo.ApplicationCommandOptionChannel,
-					Name:        "logs-sanctions",
-					Description: "Canal para sanciones de automod",
-					Required:    false,
-				},
-				{
-					Type:        discordgo.ApplicationCommandOptionChannel,
-					Name:        "logs-events",
-					Description: "Canal para eventos del servidor (roles, canales, etc)",
-					Required:    false,
-				},
-				{
-					Type:        discordgo.ApplicationCommandOptionBoolean,
-					Name:        "nsfw-detection",
-					Description: "Habilitar/Deshabilitar la detección de contenido NSFW",
-					Required:    false,
-				},
-			},
-		},
+		casesCommand,
+		moderationCommand,
+		{Name: "set", Description: "Muestra o cambia los ajustes de Sentinel", Options: configOptions()},
+		{Name: "config", Description: "Configura y prueba Sentinel en este servidor", Options: []*discordgo.ApplicationCommandOption{
+			{Name: "estado", Description: "Ver configuración y probar el canal de sanciones", Type: discordgo.ApplicationCommandOptionSubCommand},
+			{Name: "ajustar", Description: "Cambiar canales, detección y política de revisión", Type: discordgo.ApplicationCommandOptionSubCommand, Options: configOptions()},
+		}},
 		{
 			Name:        "add-scam",
-			Description: "Agrega una imagen a la lista de comparación de phash",
+			Description: "Añade una referencia de scam solo a este servidor",
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Type:        discordgo.ApplicationCommandOptionAttachment,
@@ -366,6 +279,7 @@ func main() {
 
 	fmt.Println("Comandos registrados...")
 	for _, cmd := range commands {
+		cmd.Contexts = &[]discordgo.InteractionContextType{discordgo.InteractionContextGuild}
 		_, err := dg.ApplicationCommandCreate(dg.State.User.ID, "", cmd)
 		if err != nil {
 			log.Printf("No se pudo crear el comando '%v': %v", cmd.Name, err)
@@ -379,9 +293,11 @@ func main() {
 		i := 0
 		for {
 			totalMembers := 0
+			dg.State.RLock()
 			for _, g := range dg.State.Guilds {
 				totalMembers += g.MemberCount
 			}
+			dg.State.RUnlock()
 
 			status := statuses[i%len(statuses)]
 			if strings.Contains(status, "%d") {
@@ -400,7 +316,20 @@ func main() {
 	<-sc
 
 	dg.Close()
-	defer ort.DestroyEnvironment()
+	manager.CloseImages()
+	ort.DestroyEnvironment()
+}
+
+func logRoleCreate(s *discordgo.Session, r *discordgo.GuildRoleCreate, manager *automod.Manager) {
+	if r == nil || r.GuildRole == nil || r.Role == nil {
+		return
+	}
+	manager.LogEventWithTargetAudit(s, r.GuildID, discordgo.AuditLogActionRoleCreate, r.Role.ID, &discordgo.MessageEmbed{
+		Title:       "🆕 Rol Creado",
+		Description: fmt.Sprintf("Nombre: %s\nID: %s", r.Role.Name, r.Role.ID),
+		Color:       0x2ecc71,
+		Timestamp:   time.Now().Format(time.RFC3339),
+	})
 }
 
 func diffPermissions(oldPerm, newPerm int64) (added, removed []string) {

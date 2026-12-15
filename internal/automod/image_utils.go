@@ -1,13 +1,16 @@
 package automod
 
 import (
+	"bytes"
 	"fmt"
 	"image"
-	_ "image/gif"
+	"image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"net/http"
 	"os"
+	"time"
 
 	_ "golang.org/x/image/webp"
 
@@ -27,7 +30,11 @@ func loadImage(path string) (image.Image, error) {
 	}
 	defer file.Close()
 
-	img, _, err := image.Decode(file)
+	data, err := io.ReadAll(io.LimitReader(file, maxImageBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	img, err := decodeBoundedImage(data)
 	if err != nil {
 		return nil, fmt.Errorf("No se pudo decodificar %s: %w", path, err)
 	}
@@ -35,42 +42,46 @@ func loadImage(path string) (image.Image, error) {
 	return img, nil
 }
 
-func centerCrop(img image.Image) image.Image {
-	bounds := img.Bounds()
-	w, h := bounds.Dx(), bounds.Dy()
-	cropSize := int(float64(min(w, h)) * 0.65)
-	if cropSize < 100 {
-		cropSize = min(w, h)
-	}
-	startX := bounds.Min.X + (w-cropSize)/2
-	startY := bounds.Min.Y + (h-cropSize)/2
-	cropRect := image.Rect(0, 0, cropSize, cropSize)
-	cropped := image.NewRGBA(cropRect)
-	draw.Draw(cropped, cropRect, img, image.Point{startX, startY}, draw.Src)
-	return cropped
-}
-
-func pixelate(img image.Image, blockSize int) image.Image {
-	bounds := img.Bounds()
-	smallW := bounds.Dx() / blockSize
-	smallH := bounds.Dy() / blockSize
-	if smallW < 1 {
-		smallW = 1
-	}
-	if smallH < 1 {
-		smallH = 1
-	}
-	small := image.NewRGBA(image.Rect(0, 0, smallW, smallH))
-	draw.NearestNeighbor.Scale(small, small.Bounds(), img, bounds, draw.Over, nil)
-	dst := image.NewRGBA(bounds)
-	draw.NearestNeighbor.Scale(dst, bounds, small, small.Bounds(), draw.Over, nil)
-	return dst
-}
-
 var DownloadImage = defaultDownloadImage
 
+const maxImageBytes = 8 << 20
+const maxImagePixels = 12_000_000
+
+var imageHTTPClient = &http.Client{Timeout: 10 * time.Second}
+
+func decodeBoundedImage(data []byte) (image.Image, error) {
+	if len(data) > maxImageBytes {
+		return nil, fmt.Errorf("imagen demasiado grande")
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || max(cfg.Width, cfg.Height) > 16384 || int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+		return nil, fmt.Errorf("dimensiones de imagen inválidas o demasiado grandes")
+	}
+	// Do not allocate an unbounded sequence of frames or certify the first
+	// frame as the whole attachment. GIF Decode stops at the first frame.
+	r := bytes.NewReader(data)
+	var img image.Image
+	if format == "gif" {
+		img, err = gif.Decode(r) // image.Decode would buffer beyond the frame.
+	} else {
+		img, _, err = image.Decode(r)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if (format == "gif" && (r.Len() != 1 || data[len(data)-1] != 0x3b)) ||
+		(format == "png" && bytes.Contains(data, []byte("acTL"))) ||
+		(format == "webp" && bytes.Contains(data, []byte("ANIM"))) {
+		return nil, fmt.Errorf("animación requiere revisión")
+	}
+	return img, nil
+}
+
 func defaultDownloadImage(url string) (image.Image, error) {
-	resp, err := http.Get(url)
+	resp, err := imageHTTPClient.Get(url)
 
 	if err != nil {
 		return nil, err
@@ -82,10 +93,9 @@ func defaultDownloadImage(url string) (image.Image, error) {
 		return nil, fmt.Errorf("Falla descargando imagen: %s", resp.Status)
 	}
 
-	img, _, err := image.Decode(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxImageBytes+1))
 	if err != nil {
 		return nil, err
 	}
-
-	return img, nil
+	return decodeBoundedImage(data)
 }
