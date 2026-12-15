@@ -22,22 +22,11 @@ func (m *Manager) loadDetectors() {
 		}
 	}
 	if m.NSFW != nil {
-		if _, score, err := m.NSFW.Classify(probe); err != nil || !(score >= 0 && score <= 1) {
+		if score, err := m.NSFW.Classify(probe); err != nil || !(score >= 0 && score <= 1) {
 			log.Printf("Respuesta NSFW inválida: %v", err)
 			m.NSFW.Close()
 			m.NSFW = nil
 		}
-	}
-	detector, err := newGraphicDetector()
-	if err == nil {
-		if _, err = detector.classify(probe); err == nil {
-			m.graphic = detector
-		} else {
-			detector.Close()
-		}
-	}
-	if err != nil {
-		log.Printf("Clasificación gráfica no disponible: %v", err)
 	}
 	if path, err := exec.LookPath("tesseract"); err == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)

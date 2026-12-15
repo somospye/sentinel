@@ -20,14 +20,10 @@ func configOptions() []*discordgo.ApplicationCommandOption {
 	return []*discordgo.ApplicationCommandOption{
 		{Name: "logs-sanctions", Description: "Canal para resultados de moderación", Type: discordgo.ApplicationCommandOptionChannel, ChannelTypes: []discordgo.ChannelType{discordgo.ChannelTypeGuildText}},
 		{Name: "logs-events", Description: "Canal para cambios de roles y canales", Type: discordgo.ApplicationCommandOptionChannel, ChannelTypes: []discordgo.ChannelType{discordgo.ChannelTypeGuildText}},
-		{Name: "nsfw-detection", Description: "Solicitar análisis de contenido NSFW", Type: discordgo.ApplicationCommandOptionBoolean},
-		{Name: "revisar-sexual", Description: "Revisar también coincidencias NSFW altas en vez de sancionar", Type: discordgo.ApplicationCommandOptionBoolean},
-		{Name: "gore", Description: "Revisar indicios de gore", Type: discordgo.ApplicationCommandOptionBoolean},
-		{Name: "violencia", Description: "Revisar indicios de violencia física", Type: discordgo.ApplicationCommandOptionBoolean},
-		{Name: "sensible", Description: "Revisar imágenes potencialmente sensibles", Type: discordgo.ApplicationCommandOptionBoolean},
+		{Name: "nsfw-detection", Description: "Experimental: revisar posibles imágenes pornográficas sin sancionar", Type: discordgo.ApplicationCommandOptionBoolean},
 		{Name: "semantica", Description: "Revisar la intención de texto y OCR con MiniLM local", Type: discordgo.ApplicationCommandOptionBoolean},
 		{Name: "ocr", Description: "Analizar texto de imágenes localmente", Type: discordgo.ApplicationCommandOptionBoolean},
-		{Name: "revisar-imagenes", Description: "Activado: revisar coincidencias. Desactivado: expulsión y limpieza automáticas.", Type: discordgo.ApplicationCommandOptionBoolean},
+		{Name: "revisar-imagenes", Description: "Activado: revisar estafas. Desactivado: expulsión y limpieza automáticas.", Type: discordgo.ApplicationCommandOptionBoolean},
 	}
 }
 
@@ -53,7 +49,7 @@ func configPanel(c automod.Config, detector bool) (string, []discordgo.MessageCo
 	}
 	nsfw := "Desactivado"
 	if c.NSFWDetection {
-		nsfw = "Solicitado · Listo"
+		nsfw = "Solo revisión, sin sanción automática"
 		if !detector {
 			nsfw = "Solicitado · Detector no disponible"
 		}
@@ -65,14 +61,15 @@ func configPanel(c automod.Config, detector bool) (string, []discordgo.MessageCo
 	if c.ImagePolicyChosenBy != "" && !c.ImagePolicyChosenAt.IsZero() {
 		policy += fmt.Sprintf(" (elegida por `%s` el <t:%d:f>)", c.ImagePolicyChosenBy, c.ImagePolicyChosenAt.Unix())
 	}
-	text := fmt.Sprintf("**Configuración de Sentinel**\nSanciones: %s\nEventos: %s\nNSFW: %s\nCoincidencia de imagen: %s\nElige el canal de sanciones abajo. Para otros ajustes usa `/config ajustar`.", channel(c.LogChannelID), channel(c.EventsChannelID), nsfw, policy)
+	text := fmt.Sprintf("**Configuración de Sentinel**\nSanciones: %s\nEventos: %s\nNSFW: %s\nCoincidencia de estafa: %s\nElige el canal de sanciones abajo. Para otros ajustes usa `/config ajustar`.", channel(c.LogChannelID), channel(c.EventsChannelID), nsfw, policy)
 	flag := func(on bool) string {
 		if on {
 			return "sí"
 		}
 		return "no"
 	}
-	text += fmt.Sprintf("\nSolo revisión NSFW: %s · Gore: %s · Violencia: %s · Sensible: %s · OCR: %s · Semántica: %s\nDisponibilidad y cobertura: `/moderacion estado`.", flag(c.ReviewSexual), flag(c.GoreDetection), flag(c.ViolenceDetection), flag(c.SensitiveDetection), flag(c.OCRDetection), flag(c.SemanticDetection))
+	text += fmt.Sprintf("\nOCR: %s · Semántica: %s\nDisponibilidad y cobertura: `/moderacion estado`.", flag(c.OCRDetection), flag(c.SemanticDetection))
+	text += "\n" + automod.VisualCoverageNotice
 	rows := []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{MenuType: discordgo.ChannelSelectMenu, CustomID: "cfg:channel", Placeholder: "Elegir canal de sanciones", ChannelTypes: []discordgo.ChannelType{discordgo.ChannelTypeGuildText}, MaxValues: 1}}}}
 	if c.LogChannelID != "" {
 		rows = append(rows, configButton("Probar envío", "cfg:test:"+c.LogChannelID))
@@ -132,6 +129,14 @@ func handleConfig(s *discordgo.Session, i *discordgo.InteractionCreate, m *autom
 	}
 	if len(opts) > 0 {
 		for _, o := range opts {
+			switch o.Name {
+			case "revisar-sexual":
+				finish("NSFW ahora solo abre revisiones. Actualiza el comando; no se guardó ningún cambio.")
+				return
+			case "gore", "violencia", "sensible":
+				finish(automod.VisualCoverageNotice + " No se guardó ningún cambio.")
+				return
+			}
 			if strings.HasPrefix(o.Name, "logs-") {
 				id, ok := o.Value.(string)
 				if !ok {
@@ -153,14 +158,6 @@ func handleConfig(s *discordgo.Session, i *discordgo.InteractionCreate, m *autom
 					c.EventsChannelID = o.Value.(string)
 				case "nsfw-detection":
 					c.NSFWDetection = o.BoolValue()
-				case "revisar-sexual":
-					c.ReviewSexual = o.BoolValue()
-				case "gore":
-					c.GoreDetection = o.BoolValue()
-				case "violencia":
-					c.ViolenceDetection = o.BoolValue()
-				case "sensible":
-					c.SensitiveDetection = o.BoolValue()
 				case "semantica":
 					c.SemanticDetection = o.BoolValue()
 				case "ocr":

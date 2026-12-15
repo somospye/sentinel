@@ -9,3 +9,5 @@ analysis/
 cases/
 references/
 scam-domains.txt
+models/clip_safety.*
+models/vit_nsfw.onnx

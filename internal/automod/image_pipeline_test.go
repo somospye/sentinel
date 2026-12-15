@@ -46,12 +46,12 @@ func (fixtureScanner) CompareGuild(_ string, img image.Image) (bool, error) {
 
 type fixtureClassifier struct{ hits int }
 
-func (c *fixtureClassifier) Classify(img image.Image) (bool, float32, error) {
+func (c *fixtureClassifier) Classify(img image.Image) (float32, error) {
 	if img.Bounds().Dx() == 1 {
 		c.hits++
-		return true, 1, nil
+		return 1, nil
 	}
-	return false, 0, nil
+	return 0, nil
 }
 func (*fixtureClassifier) Close() {}
 

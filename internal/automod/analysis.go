@@ -6,8 +6,6 @@ import (
 	"image"
 	"image/draw"
 	"os"
-	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -39,11 +37,10 @@ func (j *imageJobs) submit(work func()) bool {
 }
 
 type scan struct {
-	scam, sexual, ambiguous bool
-	graphic                 string
-	ocrRisk                 int
-	failure                 string
-	complete                map[string]bool
+	scam, sexual bool
+	ocrRisk      int
+	failure      string
+	complete     map[string]bool
 }
 
 type cacheKey struct {
@@ -94,7 +91,7 @@ func (m *Manager) scanImage(guild string, img image.Image, cfg Config) scan {
 	return result
 }
 func requested(cfg Config) map[string]bool {
-	return map[string]bool{"scam": true, "sexual": cfg.NSFWDetection, "gore": cfg.GoreDetection, "violencia": cfg.ViolenceDetection, "sensible": cfg.SensitiveDetection, "OCR": cfg.OCRDetection}
+	return map[string]bool{"scam": true, "sexual": cfg.NSFWDetection, "OCR": cfg.OCRDetection}
 }
 func (m *Manager) infer(guild string, img image.Image, cfg Config) scan {
 	r := scan{complete: map[string]bool{}}
@@ -109,25 +106,12 @@ func (m *Manager) infer(guild string, img image.Image, cfg Config) scan {
 	if cfg.NSFWDetection {
 		if m.NSFW == nil {
 			r.failure = "modelo NSFW no disponible"
-		} else if hit, score, err := m.NSFW.Classify(img); err != nil || !(score >= 0 && score <= 1) {
+		} else if score, err := m.NSFW.Classify(img); err != nil || !(score >= 0 && score <= 1) {
 			r.failure = "fallo NSFW"
 		} else {
 			r.complete["sexual"] = true
-			// ViT also scores some sports photos above 0.90. Keep those in review.
-			r.sexual = hit && score >= 0.99
-			r.ambiguous = score >= 0.35 && !r.sexual
-		}
-	}
-	if cfg.GoreDetection || cfg.ViolenceDetection || cfg.SensitiveDetection {
-		if m.graphic == nil {
-			r.failure = "modelo gráfico no disponible"
-		} else if scores, err := m.graphic.classify(img); err != nil {
-			r.failure = "fallo de análisis gráfico"
-		} else {
-			r.graphic = scores.category(cfg)
-			for _, label := range []string{"gore", "violencia", "sensible"} {
-				r.complete[label] = true
-			}
+			// Only send strong explicit-content signals to human review.
+			r.sexual = score >= 0.95
 		}
 	}
 	if cfg.OCRDetection {
@@ -165,7 +149,7 @@ type imagePolicy struct {
 	cfg                             Config
 	risk                            int
 	textAction, storeFailed, legacy bool
-	textFailure, reviewReason       string
+	textFailure                     string
 	revision                        time.Time
 }
 
@@ -183,8 +167,7 @@ func (m *Manager) analyzeImages(s BotSession, msg *discordgo.Message, policy ima
 	path, err := m.beginJournal(meta, len(urls))
 	if err != nil {
 		policy.legacy = false
-		policy.reviewReason = "registro de análisis no disponible"
-		m.alert(s, meta, policy.reviewReason)
+		m.alert(s, meta, "registro de análisis no disponible")
 	}
 	finish := func(results []scan) {
 		if !m.resolve(s, meta, policy, results) {
@@ -231,20 +214,15 @@ func (m *Manager) analyzeImages(s BotSession, msg *discordgo.Message, policy ima
 
 func (m *Manager) resolve(s BotSession, msg *discordgo.Message, policy imagePolicy, results []scan) bool {
 	cfg := policy.cfg
-	var scam, sexual, ambiguous bool
+	var scam, sexual bool
 	var failure string
-	var graphics []string
 	var ocr int
 	for _, r := range results {
 		m.endImage(msg.GuildID, cfg, r)
 		scam = scam || r.scam
 		sexual = sexual || r.sexual
-		ambiguous = ambiguous || r.ambiguous
 		if r.failure != "" {
 			failure = r.failure
-		}
-		if r.graphic != "" && !slices.Contains(graphics, r.graphic) {
-			graphics = append(graphics, r.graphic)
 		}
 		ocr = max(ocr, r.ocrRisk)
 	}
@@ -269,25 +247,8 @@ func (m *Manager) resolve(s BotSession, msg *discordgo.Message, policy imagePoli
 		return m.HandleScam(s, msg, ScamImageReason)
 	case failure != "":
 		return m.review(nil, msg, "ERROR · análisis incompleto: "+failure, true)
-	case sexual && !manual && !cfg.ReviewSexual:
-		return !m.TakeAction(s, msg, "Contenido NSFW", 7*24*time.Hour).storeFailed
-	case sexual || ambiguous || len(graphics) > 0:
-		why := "solo revisión visual"
-		if sexual {
-			graphics = append([]string{"SEXUAL (señal alta)"}, graphics...)
-			switch {
-			case cfg.ReviewSexual:
-				why = "revisión NSFW activada en el servidor"
-			case !current || cfg != latest:
-				why = "cambió el mensaje o la configuración"
-			case policy.reviewReason != "":
-				why = policy.reviewReason
-			}
-		} else if ambiguous {
-			graphics = append(graphics, "SEXUAL (señal incierta)")
-			why = "señal insuficiente para sancionar"
-		}
-		return m.review(s, msg, strings.Join(graphics, " + ")+" · "+why, true)
+	case sexual:
+		return m.review(s, msg, "Posible contenido NSFW · requiere revisión humana, sin sanción automática", true)
 	case policy.risk+ocr >= reviewThreshold:
 		return m.review(s, msg, "Posible estafa · texto/OCR", true)
 	default:

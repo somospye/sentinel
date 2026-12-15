@@ -59,7 +59,7 @@ func TestIncompletenessAndRetries(t *testing.T) {
 	}))
 	defer server.Close()
 	m := coverageManager(t)
-	m.GuildConfig["2"] = &Config{GoreDetection: true}
+	m.GuildConfig["2"] = &Config{NSFWDetection: true}
 	s := &actionSession{}
 	m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: coverageMessage(server.URL)})
 	m.imageJobs.stop()
@@ -180,30 +180,22 @@ func TestCacheIsolationAndOCRCombination(t *testing.T) {
 	}
 }
 
-func TestIndependentGraphicPolicy(t *testing.T) {
-	v := visualScores{"gore": 0.4, "violence": 0.3, "sensitive": 0.25, "neutral": 0.2}
-	for cfg, want := range map[Config]string{{}: "", {GoreDetection: true}: "GORE", {ViolenceDetection: true}: "VIOLENCIA", {SensitiveDetection: true}: "SENSIBLE"} {
-		if got := v.category(cfg); got != want {
-			t.Errorf("%+v: got %q, want %q", cfg, got, want)
-		}
-	}
-	for _, score := range []float32{0.194, 0.2, 0.206} {
-		v["gore"] = score
-		if got := v.category(Config{GoreDetection: true}); got != "" {
-			t.Errorf("near-neutral score %f reported as %q", score, got)
-		}
-	}
-}
-
-func TestVisualReviewKeepsBothSignals(t *testing.T) {
+func TestNSFWAloneCannotSanctionRecentMember(t *testing.T) {
 	m := coverageManager(t)
-	cfg := m.ConfigFor("2")
+	m.NSFW = &fixtureClassifier{}
+	cfg := Config{NSFWDetection: true, GoreDetection: true}
+	m.GuildConfig["2"] = &cfg
+	msg := coverageMessage("")
+	msg.Member = &discordgo.Member{JoinedAt: time.Now().Add(-time.Hour)}
+	original := DownloadImage
+	t.Cleanup(func() { DownloadImage = original })
+	DownloadImage = func(string) (image.Image, error) { return image.NewGray(image.Rect(0, 0, 1, 1)), nil }
 	s := &actionSession{}
-	m.beginImages("2", cfg, 2)
-	m.resolve(s, coverageMessage(""), imagePolicy{cfg: cfg}, []scan{{graphic: "GORE"}, {sexual: true}})
+	m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: msg})
+	m.imageJobs.stop()
 	c, err := m.GetCase("2", "1")
-	if err != nil || !c.ReviewOnly || !strings.HasPrefix(c.Reason, "SEXUAL") || !strings.Contains(c.Reason, "GORE") || s.kicks+s.deletes+s.timeouts != 0 {
-		t.Fatalf("expected both signals, no sanctions: %+v, %v", c, err)
+	if err != nil || !c.ReviewOnly || c.Status != "pending" || !strings.Contains(c.Reason, "NSFW") || s.kicks+s.deletes+s.timeouts != 0 {
+		t.Fatalf("expected review only even at score 1 with legacy settings: %+v, %v", c, err)
 	}
 }
 

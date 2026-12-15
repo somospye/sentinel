@@ -265,6 +265,19 @@ func TestConfigAdjustRecordsImagePolicyOnlyAfterSave(t *testing.T) {
 	}
 }
 
+func TestRetiredVisualFiltersAreNotOffered(t *testing.T) {
+	for _, option := range configOptions() {
+		switch option.Name {
+		case "gore", "violencia", "sensible", "revisar-sexual":
+			t.Errorf("unvalidated filter offered: %s", option.Name)
+		}
+	}
+	text, _ := configPanel(automod.Config{GoreDetection: true, NSFWDetection: true}, true)
+	if !strings.Contains(text, "sin cobertura") || !strings.Contains(text, "experimental") || !strings.Contains(text, "sin sanción automática") {
+		t.Fatal(text)
+	}
+}
+
 func TestConfigPanelExplainsNextStepAndUnavailableDetector(t *testing.T) {
 	cfg := automod.Config{NSFWDetection: true, ReviewImages: true}
 	text, rows := configPanel(cfg, false)

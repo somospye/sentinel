@@ -43,9 +43,6 @@ func (m *Manager) CloseImages() {
 	if m.semantic != nil {
 		m.semantic.close()
 	}
-	if m.graphic != nil {
-		m.graphic.Close()
-	}
 	if m.Scanner != nil {
 		m.Scanner.Close()
 	}

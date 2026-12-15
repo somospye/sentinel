@@ -92,11 +92,13 @@ func (m *Manager) alert(s BotSession, msg *discordgo.Message, why string) {
 	}
 }
 
+const VisualCoverageNotice = "NSFW experimental: puede omitir imágenes explícitas y no detecta desnudos en general.\nGore, violencia y contenido sensible: sin cobertura."
+
 func (m *Manager) ModerationStatus(guild string) string {
 	cfg := m.ConfigFor(guild)
 	enabled := requested(cfg)
 	enabled["semántica"] = cfg.SemanticDetection
-	ready := map[string]bool{"scam": m.Scanner != nil, "sexual": m.NSFW != nil, "gore": m.graphic != nil, "violencia": m.graphic != nil, "sensible": m.graphic != nil, "OCR": m.ocr != nil, "semántica": m.semantic != nil}
+	ready := map[string]bool{"scam": m.Scanner != nil, "sexual": m.NSFW != nil, "OCR": m.ocr != nil, "semántica": m.semantic != nil}
 	if scanner, ok := m.Scanner.(*CLIPScanner); ok && scanner != nil {
 		scanner.mu.RLock()
 		ready["scam"] = scanner.referenceErr == nil && scanner.guildErrors[guild] == nil
@@ -105,7 +107,7 @@ func (m *Manager) ModerationStatus(guild string) string {
 	var out strings.Builder
 	m.monitor.update(guild, func(c *coverage) {
 		fmt.Fprintf(&out, "**Moderación · desde el arranque**\nPublicaciones: %d · ediciones: %d · alertas de texto: %d\nImágenes: %d · completas: %d · pendientes: %d · errores: %d · recuperadas para revisión: %d\n", c.Messages, c.Edits, c.Flags, c.Images, c.Images-c.Errors-c.Pending, c.Pending, c.Errors, c.Recovered)
-		for _, name := range []string{"scam", "sexual", "gore", "violencia", "sensible", "OCR", "semántica"} {
+		for _, name := range []string{"scam", "sexual", "OCR", "semántica"} {
 			state := "listo"
 			if !ready[name] {
 				state = "no disponible"
@@ -121,6 +123,7 @@ func (m *Manager) ModerationStatus(guild string) string {
 			fmt.Fprintf(&out, "%s: %s · %s\n", name, state, ratio)
 		}
 	})
+	fmt.Fprintln(&out, VisualCoverageNotice)
 	fmt.Fprintf(&out, "Dominios de riesgo locales: %d\n", len(m.reputation))
 	if fp, fn, err := m.feedbackCounts(guild); err == nil {
 		fmt.Fprintf(&out, "Reportes del equipo (90 días): %d falsos positivos · %d falsos negativos", fp, fn)

@@ -113,7 +113,7 @@ func TestNativeSemanticTextAndOCR(t *testing.T) {
 
 func TestNativeSafetyModels(t *testing.T) {
 	t.Chdir("../..")
-	if _, err := os.Stat("models/clip_safety.json"); os.IsNotExist(err) {
+	if _, err := os.Stat(nsfwModelPath); os.IsNotExist(err) {
 		t.Skip("prepare optional models with scripts/prepare-moderation.py")
 	}
 	ort.SetSharedLibraryPath(GetSharedLibPath())
@@ -123,8 +123,8 @@ func TestNativeSafetyModels(t *testing.T) {
 	defer ort.DestroyEnvironment()
 	m := NewManager(filepath.Join(t.TempDir(), "config.json"))
 	defer m.CloseImages()
-	r := m.infer("100", image.NewGray(image.Rect(0, 0, 320, 240)), Config{NSFWDetection: true, GoreDetection: true, ViolenceDetection: true, SensitiveDetection: true})
-	if r.failure != "" || len(r.complete) != 5 {
+	r := m.infer("100", image.NewGray(image.Rect(0, 0, 320, 240)), Config{NSFWDetection: true})
+	if r.failure != "" || !r.complete["scam"] || !r.complete["sexual"] {
 		t.Fatalf("inference: %+v", r)
 	}
 	t.Logf("completed: %v", r.complete)
@@ -147,64 +147,63 @@ func TestNativeVisualCorpus(t *testing.T) {
 	defer ort.DestroyEnvironment()
 	m := NewManager(filepath.Join(t.TempDir(), "config.json"))
 	defer m.CloseImages()
-	cfg := Config{NSFWDetection: true, GoreDetection: true, ViolenceDetection: true, SensitiveDetection: true}
+	if m.NSFW == nil || m.Scanner == nil {
+		t.Fatal("visual evaluation requires both local models")
+	}
+	cfg := Config{NSFWDetection: true}
 	m.GuildConfig["2"] = &cfg
 	original := DownloadImage
 	defer func() { DownloadImage = original }()
 	DownloadImage = loadImage
 	id := 0
-	for _, label := range []string{"sexual", "gore", "neutral"} {
+	for _, label := range []string{"sexual", "neutral", "drawings", "sexy", "sport", "nudes", "fitness"} {
 		dir := filepath.Join(root, label)
 		files, err := os.ReadDir(dir)
+		if os.IsNotExist(err) && label != "sexual" && label != "neutral" {
+			continue
+		}
 		if err != nil || len(files) == 0 {
 			t.Fatalf("missing or empty %s directory", label)
 		}
-		var sexual, gore, reviews, sanctions int
+		reviews := 0
 		for i, f := range files {
-			post := func(age time.Duration) (string, *actionSession) {
-				id++
-				msg := coverageMessage(filepath.Join(dir, f.Name()))
-				msg.ID, msg.Author.ID = strconv.Itoa(id), strconv.Itoa(id)
-				msg.Member = &discordgo.Member{JoinedAt: time.Now().Add(-age)}
-				s := &actionSession{}
-				m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: msg})
-				m.imageJobs.active.Wait()
-				return msg.Author.ID, s
+			id++
+			msg := coverageMessage(filepath.Join(dir, f.Name()))
+			msg.ID, msg.Author.ID = strconv.Itoa(id), strconv.Itoa(id)
+			msg.Member = &discordgo.Member{JoinedAt: time.Now().Add(-time.Hour)}
+			s := &actionSession{}
+			m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: msg})
+			m.imageJobs.active.Wait()
+			if s.deletes+s.timeouts+s.kicks != 0 {
+				t.Errorf("%s #%d: unexpected sanction", label, i+1)
 			}
-			user, member := post(30 * 24 * time.Hour)
-			_, recent := post(time.Hour)
-			cases, err := m.ListCases("2", user, true)
+			cases, err := m.ListCases("2", msg.Author.ID, false)
 			if err != nil {
 				t.Fatal(err)
 			}
-			reason := ""
-			if len(cases) == 1 {
-				reviews++
-				reason = cases[0].Reason
+			if len(cases) == 0 {
+				continue
 			}
-			if strings.Contains(reason, "SEXUAL") {
-				sexual++
+			c := cases[0]
+			if len(cases) != 1 || !c.ReviewOnly || c.Status != "pending" || !strings.HasPrefix(c.Reason, "Posible contenido NSFW") {
+				t.Errorf("%s #%d: not an NSFW review", label, i+1)
+				continue
 			}
-			if strings.Contains(reason, "GORE") {
-				gore++
-			}
-			if member.deletes+member.timeouts+member.kicks != 0 || recent.kicks != 0 {
-				t.Errorf("%s #%d: unexpected sanction", label, i+1)
-			}
-			if recent.deletes+recent.timeouts > 0 {
-				sanctions++
-				if label != "sexual" || recent.deletes != 1 || recent.timeouts != 1 || !strings.HasPrefix(reason, "SEXUAL") || !strings.Contains(reason, "7 días") {
-					t.Errorf("%s #%d: inconsistent NSFW decision, review: %q", label, i+1, reason)
-				}
-			}
+			reviews++
 		}
-		t.Logf("%s: n=%d sexual=%d gore=%d reviews=%d sanctions=%d", label, len(files), sexual, gore, reviews, sanctions)
-		if label == "sexual" && sexual == 0 || label == "gore" && gore == 0 {
-			t.Errorf("no %s cases detected", label)
+		t.Logf("%s: %d/%d NSFW reviews", label, reviews, len(files))
+		if label == "sexual" && 100*reviews < 90*len(files) {
+			t.Error("less than 90% of explicit samples reached review")
+		}
+		if label == "neutral" && 100*reviews > len(files) {
+			t.Error("more than 1% of neutral samples reached review")
+		}
+		if label == "sexy" && 100*reviews > 5*len(files) {
+			t.Error("more than 5% of suggestive samples reached review")
 		}
 	}
 	m.monitor.update("2", func(c *coverage) {
-		if c.Images != id || c.Pending != 0 || c.Errors != 0 {
+		if c.Images != id || c.categories["sexual"].completed != id || c.Pending != 0 || c.Errors != 0 {
 			t.Errorf("incomplete evaluation: %+v", c)
 		}
 	})

@@ -10,9 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync"
 
 	ort "github.com/yalue/onnxruntime_go"
+	"golang.org/x/image/draw"
 )
 
 type ScamImage struct {
@@ -159,10 +161,13 @@ func (c *CLIPScanner) CompareGuild(guild string, img image.Image) (bool, error) 
 	return false, nil
 }
 
-const nsfwModelPath = "models/vit_nsfw.onnx"
+const (
+	nsfwModelPath = "models/vit_nsfw_5class.onnx"
+	nsfwSide      = 224
+)
 
 type NSFWClassifier interface {
-	Classify(image.Image) (bool, float32, error)
+	Classify(image.Image) (float32, error)
 	Close()
 }
 
@@ -174,7 +179,7 @@ type NSFWDetector struct {
 }
 
 func NewNSFWDetector() (*NSFWDetector, error) {
-	inputData := make([]float32, 3*384*384)
+	inputData := make([]float32, 3*nsfwSide*nsfwSide)
 	session, inputTensor, outputTensor, err := createNSFWSession(inputData)
 	if err != nil {
 		return nil, err
@@ -192,7 +197,7 @@ func (d *NSFWDetector) Close() {
 	d.outputTensor.Destroy()
 }
 
-func (d *NSFWDetector) Classify(img image.Image) (bool, float32, error) {
+func (d *NSFWDetector) Classify(img image.Image) (float32, error) {
 	data := preprocessNSFW(img)
 
 	d.mu.Lock()
@@ -200,25 +205,22 @@ func (d *NSFWDetector) Classify(img image.Image) (bool, float32, error) {
 
 	copy(d.inputTensor.GetData(), data)
 	if err := d.session.Run(); err != nil {
-		return false, 0, err
+		return 0, err
 	}
 
 	logits := d.outputTensor.GetData()
-	// Softmax sobre las 2 clases: 0=sfw, 1=nsfw
-	max := logits[0]
-	if logits[1] > max {
-		max = logits[1]
+	// Model order: drawings, hentai, neutral, porn, sexy. Only score porn.
+	peak := slices.Max(logits)
+	var sum float64
+	for _, v := range logits {
+		sum += math.Exp(float64(v - peak))
 	}
-	e0 := float32(math.Exp(float64(logits[0] - max)))
-	e1 := float32(math.Exp(float64(logits[1] - max)))
-	nsfwScore := e1 / (e0 + e1)
-
-	return nsfwScore >= 0.5, nsfwScore, nil
+	return float32(math.Exp(float64(logits[3]-peak)) / sum), nil
 }
 
 func createNSFWSession(imageData []float32) (*ort.AdvancedSession, *ort.Tensor[float32], *ort.Tensor[float32], error) {
-	inputShape := ort.NewShape(1, 3, 384, 384)
-	outputShape := ort.NewShape(1, 2)
+	inputShape := ort.NewShape(1, 3, nsfwSide, nsfwSide)
+	outputShape := ort.NewShape(1, 5)
 
 	inputTensor, err := ort.NewTensor(inputShape, imageData)
 	if err != nil {
@@ -249,21 +251,13 @@ func createNSFWSession(imageData []float32) (*ort.AdvancedSession, *ort.Tensor[f
 }
 
 func preprocessNSFW(img image.Image) []float32 {
-	img = resizeImage(img, 384, 384)
-
-	data := make([]float32, 3*384*384)
-	for y := 0; y < 384; y++ {
-		for x := 0; x < 384; x++ {
-			r, g, b, _ := img.At(x, y).RGBA()
-
-			rf := float32(r>>8)/255/0.5 - 1
-			gf := float32(g>>8)/255/0.5 - 1
-			bf := float32(b>>8)/255/0.5 - 1
-
-			idx := y*384 + x
-			data[idx] = rf
-			data[384*384+idx] = gf
-			data[2*384*384+idx] = bf
+	dst := image.NewRGBA(image.Rect(0, 0, nsfwSide, nsfwSide))
+	draw.BiLinear.Scale(dst, dst.Bounds(), img, img.Bounds(), draw.Src, nil)
+	const plane = nsfwSide * nsfwSide
+	data := make([]float32, 3*plane)
+	for i := range plane {
+		for channel := range 3 {
+			data[channel*plane+i] = float32(dst.Pix[4*i+channel])/127.5 - 1
 		}
 	}
 	return data

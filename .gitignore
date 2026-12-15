@@ -42,6 +42,7 @@ go.work.sum
 
 # ONNX model too large for git LFS (download from HF)
 models/vit_nsfw.onnx
+models/vit_nsfw_5class.onnx
 models/clip_safety.onnx
 models/clip_safety.json*
 models/semantic.onnx

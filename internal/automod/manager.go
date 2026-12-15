@@ -29,7 +29,8 @@ type BotSession interface {
 }
 
 type Config struct {
-	SemanticDetection   bool      `json:"semantic_detection,omitempty"`
+	SemanticDetection bool `json:"semantic_detection,omitempty"`
+	// Preserve retired settings on disk for rollback. They have no effect.
 	ReviewSexual        bool      `json:"review_sexual,omitempty"`
 	GoreDetection       bool      `json:"gore_detection,omitempty"`
 	ViolenceDetection   bool      `json:"violence_detection,omitempty"`
@@ -48,7 +49,6 @@ type Manager struct {
 	campaigns      map[[32]byte]campaign
 	monitor        monitoring
 	cache          imageCache
-	graphic        graphicClassifier
 	ocr            func(image.Image) (string, error)
 	reputation     map[string]bool
 	imageJobs      imageJobs
@@ -92,7 +92,7 @@ func NewManager(configPath string) *Manager {
 		fmt.Printf("Advertencia: no se pudo cargar el detector NSFW: %v\n", err)
 	} else {
 		m.NSFW = nsfw
-		fmt.Println("Detector NSFW cargado (vit-base-nsfw-detector)")
+		fmt.Println("Detector NSFW cargado (ViT de cinco clases)")
 	}
 
 	m.loadDetectors()
@@ -248,32 +248,25 @@ func legacyImageAttachment(a *discordgo.MessageAttachment) bool {
 	}
 	return strings.HasPrefix(a.ContentType, "image/")
 }
-
-func legacyImageAction(msg *discordgo.Message, edit, partial bool, now time.Time) (bool, string) {
-	if partial {
-		return false, "edición sin verificar"
-	}
+func legacyImageAction(msg *discordgo.Message, edit bool, now time.Time) bool {
 	n := 0
 	for _, a := range msg.Attachments {
 		if !isImageAttachment(a) {
 			continue
 		}
 		if !legacyImageAttachment(a) {
-			return false, "formato de imagen sujeto a revisión"
+			return false
 		}
 		n++
 	}
-	if edit && n < 3 {
-		return false, "edición con menos de tres imágenes"
+	if edit {
+		return n >= 3
 	}
-	if n >= 2 {
-		return true, ""
+	// Missing history is not evidence of inactivity. For a single image,
+	// only a recent join verified by Discord retains the old action policy.
+	if n != 1 || msg.Member == nil {
+		return n >= 2
 	}
-	if n == 0 || msg.Member == nil || msg.Member.JoinedAt.IsZero() || msg.Member.JoinedAt.After(now) {
-		return false, "ingreso reciente sin verificar"
-	}
-	if now.Sub(msg.Member.JoinedAt) >= 7*24*time.Hour {
-		return false, "una sola imagen de un miembro con al menos 7 días en el servidor"
-	}
-	return true, ""
+	age := now.Sub(msg.Member.JoinedAt)
+	return age >= 0 && age < 7*24*time.Hour
 }

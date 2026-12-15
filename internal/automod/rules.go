@@ -184,11 +184,7 @@ func (m *Manager) analyze(s BotSession, msg *discordgo.Message, edit, partial bo
 		action = m.TakeAction(s, msg, d.reason, d.timeout)
 	}
 	if countImageAttachments(msg.Attachments) > 0 {
-		eligible, why := legacyImageAction(msg, edit, partial, now)
-		m.analyzeImages(s, msg, imagePolicy{
-			cfg: cfg, risk: risk, textAction: d.reason != "", storeFailed: action.storeFailed,
-			textFailure: failure, revision: now.Add(5 * time.Minute), legacy: eligible, reviewReason: why,
-		})
+		m.analyzeImages(s, msg, imagePolicy{cfg: cfg, risk: risk, textAction: d.reason != "", storeFailed: action.storeFailed, textFailure: failure, revision: now.Add(5 * time.Minute), legacy: !partial && legacyImageAction(msg, edit, now)})
 	} else if incomplete {
 		if !m.review(nil, msg, failure, true) {
 			m.alert(s, msg, "no se pudo guardar la revisión")
