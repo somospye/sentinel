@@ -55,7 +55,7 @@ func TestIncompletenessAndRetries(t *testing.T) {
 			w.WriteHeader(503)
 			return
 		}
-		png.Encode(w, image.NewGray(image.Rect(0, 0, 2, 1)))
+		png.Encode(w, image.NewGray(image.Rect(0, 0, 1, 1)))
 	}))
 	defer server.Close()
 	m := coverageManager(t)
@@ -181,11 +181,28 @@ func TestCacheIsolationAndOCRCombination(t *testing.T) {
 }
 
 func TestIndependentGraphicPolicy(t *testing.T) {
-	v := visualScores{"gore": 0.4, "violence": 0.3, "sensitive": 0.201, "neutral": 0.2}
-	for cfg, want := range map[Config]string{{}: "", {GoreDetection: true}: "GORE", {ViolenceDetection: true}: "VIOLENCIA", {SensitiveDetection: true}: "SUSPICIOUS"} {
-		if !strings.HasPrefix(v.category(cfg), want) || want == "" && v.category(cfg) != "" {
-			t.Error(cfg)
+	v := visualScores{"gore": 0.4, "violence": 0.3, "sensitive": 0.23, "neutral": 0.2}
+	for cfg, want := range map[Config]string{{}: "", {GoreDetection: true}: "GORE", {ViolenceDetection: true}: "VIOLENCIA", {SensitiveDetection: true}: "SENSIBLE"} {
+		if got := v.category(cfg); got != want {
+			t.Errorf("config %+v: got %q, want %q", cfg, got, want)
 		}
+	}
+	// A score close to the neutral control, including one slightly above it
+	// but below the required margin, must not produce a visual label.
+	for _, v := range []visualScores{
+		{"gore": 0.2373, "violence": 0.2341, "sensitive": 0.2186, "neutral": 0.2400},
+		{"gore": 0.219, "violence": 0.21, "sensitive": 0.20, "neutral": 0.20},
+	} {
+		cfg := Config{GoreDetection: true, ViolenceDetection: true, SensitiveDetection: true}
+		if got := v.category(cfg); got != "" {
+			t.Errorf("close call %+v produced %q", v, got)
+		}
+	}
+	// Gore is reported even when another enabled category has a larger raw
+	// similarity, as long as gore itself is above the neutral margin.
+	v = visualScores{"gore": 0.25, "violence": 0.24, "sensitive": 0.30, "neutral": 0.22}
+	if got := v.category(Config{GoreDetection: true, SensitiveDetection: true}); got != "GORE" {
+		t.Fatalf("gore was hidden by a broader category: %q", got)
 	}
 }
 
@@ -203,9 +220,6 @@ func TestUnverifiedEditRevokesConfirmation(t *testing.T) {
 		c, err := m.GetCase("2", "1")
 		if err != nil || !c.ReviewOnly || c.UserID != "4" || c.Status != "pending" {
 			t.Errorf("previous case not restricted: %+v %v", c, err)
-		}
-		if m.seen["latest:2:1"] == now.Add(5*time.Minute) {
-			t.Error("old image job still current")
 		}
 		s := &actionSession{}
 		if err := m.ConfirmCase(s, "2", "1", "8"); err == nil || s.kicks != 0 {

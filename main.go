@@ -255,27 +255,7 @@ func main() {
 		log.Fatalf("Error abriendo la conexión: %v", err)
 	}
 
-	commands := []*discordgo.ApplicationCommand{
-		casesCommand,
-		moderationCommand,
-		{Name: "set", Description: "Muestra o cambia los ajustes de Sentinel", Options: configOptions()},
-		{Name: "config", Description: "Configura y prueba Sentinel en este servidor", Options: []*discordgo.ApplicationCommandOption{
-			{Name: "estado", Description: "Ver configuración y probar el canal de sanciones", Type: discordgo.ApplicationCommandOptionSubCommand},
-			{Name: "ajustar", Description: "Cambiar canales, detección y política de revisión", Type: discordgo.ApplicationCommandOptionSubCommand, Options: configOptions()},
-		}},
-		{
-			Name:        "add-scam",
-			Description: "Añade una referencia de scam solo a este servidor",
-			Options: []*discordgo.ApplicationCommandOption{
-				{
-					Type:        discordgo.ApplicationCommandOptionAttachment,
-					Name:        "imagen",
-					Description: "La imagen sospechosa",
-					Required:    true,
-				},
-			},
-		},
-	}
+	commands := applicationCommands()
 
 	fmt.Println("Comandos registrados...")
 	for _, cmd := range commands {
@@ -318,6 +298,30 @@ func main() {
 	dg.Close()
 	manager.CloseImages()
 	ort.DestroyEnvironment()
+}
+
+func applicationCommands() []*discordgo.ApplicationCommand {
+	return []*discordgo.ApplicationCommand{
+		casesCommand,
+		moderationCommand,
+		{Name: "set", Description: "Muestra o cambia los ajustes de Sentinel", Options: configOptions()},
+		{Name: "config", Description: "Configura y prueba Sentinel en este servidor", Options: []*discordgo.ApplicationCommandOption{
+			{Name: "estado", Description: "Ver configuración y probar el canal de sanciones", Type: discordgo.ApplicationCommandOptionSubCommand},
+			{Name: "ajustar", Description: "Cambiar canales, detección y política de revisión", Type: discordgo.ApplicationCommandOptionSubCommand, Options: configOptions()},
+		}},
+		{
+			Name:        "add-scam",
+			Description: "Añade una referencia de scam solo a este servidor",
+			Options: []*discordgo.ApplicationCommandOption{
+				{
+					Type:        discordgo.ApplicationCommandOptionAttachment,
+					Name:        "imagen",
+					Description: "La imagen sospechosa",
+					Required:    true,
+				},
+			},
+		},
+	}
 }
 
 func logRoleCreate(s *discordgo.Session, r *discordgo.GuildRoleCreate, manager *automod.Manager) {

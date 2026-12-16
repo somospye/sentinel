@@ -36,8 +36,14 @@ func (j *imageJobs) submit(work func()) bool {
 	return true
 }
 
+// The model reports a positive at 0.5, but automatic censorship starts at 0.7.
+// Lower positive scores remain review candidates instead of direct action.
+const nsfwCensorThreshold = 0.7
+
 type scan struct {
 	scam, sexual, ambiguous bool
+	scamEvidence            []byte
+	sexualEvidence          []byte
 	graphic                 string
 	ocrRisk                 int
 	failure                 string
@@ -103,6 +109,9 @@ func (m *Manager) infer(guild string, img image.Image, cfg Config) scan {
 	} else {
 		r.scam = hit
 		r.complete["scam"] = true
+		if hit {
+			r.scamEvidence = cropEvidence(img, 0, 75)
+		}
 	}
 	if cfg.NSFWDetection {
 		if m.NSFW == nil {
@@ -111,8 +120,11 @@ func (m *Manager) infer(guild string, img image.Image, cfg Config) scan {
 			r.failure = "fallo NSFW"
 		} else {
 			r.complete["sexual"] = true
-			r.sexual = hit && score >= 0.9
+			r.sexual = hit && score >= nsfwCensorThreshold
 			r.ambiguous = score >= 0.35 && !r.sexual
+			if r.sexual {
+				r.sexualEvidence = cropEvidence(img, 8, 60)
+			}
 		}
 	}
 	if cfg.GoreDetection || cfg.ViolenceDetection || cfg.SensitiveDetection {
@@ -159,11 +171,10 @@ func (m *Manager) infer(guild string, img image.Image, cfg Config) scan {
 }
 
 type imagePolicy struct {
-	cfg                             Config
-	risk                            int
-	textAction, storeFailed, legacy bool
-	textFailure                     string
-	revision                        time.Time
+	cfg          Config
+	risk         int
+	textDecision textDecision
+	textFailure  string
 }
 
 func (m *Manager) analyzeImages(s BotSession, msg *discordgo.Message, policy imagePolicy) {
@@ -179,15 +190,10 @@ func (m *Manager) analyzeImages(s BotSession, msg *discordgo.Message, policy ima
 	m.beginImages(meta.GuildID, cfg, len(urls))
 	path, err := m.beginJournal(meta, len(urls))
 	if err != nil {
-		policy.legacy = false
 		m.alert(s, meta, "registro de análisis no disponible")
 	}
 	finish := func(results []scan) {
-		if !m.resolve(s, meta, policy, results) {
-			if m.cases != nil && !policy.textAction {
-				m.alert(s, meta, "no se pudo guardar la revisión")
-			}
-		} else if path != "" {
+		if m.resolve(s, meta, policy, results) && path != "" {
 			if err := os.Remove(path); err != nil {
 				m.alert(s, meta, "no se pudo cerrar el registro")
 			}
@@ -228,6 +234,7 @@ func (m *Manager) analyzeImages(s BotSession, msg *discordgo.Message, policy ima
 func (m *Manager) resolve(s BotSession, msg *discordgo.Message, policy imagePolicy, results []scan) bool {
 	cfg := policy.cfg
 	var scam, sexual, ambiguous bool
+	var scamEvidence, sexualEvidence []byte
 	var failure, graphic string
 	var ocr int
 	for _, r := range results {
@@ -235,6 +242,12 @@ func (m *Manager) resolve(s BotSession, msg *discordgo.Message, policy imagePoli
 		scam = scam || r.scam
 		sexual = sexual || r.sexual
 		ambiguous = ambiguous || r.ambiguous
+		if len(scamEvidence) == 0 && len(r.scamEvidence) > 0 {
+			scamEvidence = r.scamEvidence
+		}
+		if len(sexualEvidence) == 0 && len(r.sexualEvidence) > 0 {
+			sexualEvidence = r.sexualEvidence
+		}
 		if r.failure != "" {
 			failure = r.failure
 		}
@@ -246,33 +259,31 @@ func (m *Manager) resolve(s BotSession, msg *discordgo.Message, policy imagePoli
 	if failure != "" {
 		m.alert(s, msg, failure)
 	}
-	if policy.textAction {
-		return !policy.storeFailed
+	// A reference match is confirmed evidence even if another optional
+	// detector failed. Scam and NSFW always take their direct action first.
+	if scam {
+		return m.HandleScam(s, msg, ScamImageReason, scamEvidence)
 	}
-	m.mu.RLock()
-	current := m.seen["latest:"+msg.GuildID+":"+msg.ID] == policy.revision
-	m.mu.RUnlock()
-	latest := m.ConfigFor(msg.GuildID)
-	manual := !current || !policy.legacy || cfg != latest
-	switch {
-	case policy.textFailure != "":
-		return m.review(nil, msg, policy.textFailure, true)
-	case scam && failure == "":
-		if manual || cfg.ReviewImages {
-			return m.review(s, msg, ScamImageReason, manual)
-		}
-		return m.HandleScam(s, msg, ScamImageReason)
-	case failure != "":
+	if sexual {
+		return !m.TakeAction(s, msg, "Contenido NSFW", 7*24*time.Hour, sexualEvidence).storeFailed
+	}
+	if policy.textDecision.reason != "" {
+		return !m.TakeAction(s, msg, policy.textDecision.reason, policy.textDecision.timeout).storeFailed
+	}
+	if failure != "" {
 		return m.review(nil, msg, "ERROR · análisis incompleto: "+failure, true)
-	case sexual && !manual && !cfg.ReviewSexual:
-		return !m.TakeAction(s, msg, "Contenido NSFW", 7*24*time.Hour).storeFailed
-	case graphic != "":
-		return m.review(s, msg, graphic+" · revisión visual", true)
-	case sexual || ambiguous:
-		return m.review(s, msg, "SEXUAL · revisión visual", true)
-	case policy.risk+ocr >= reviewThreshold:
-		return m.review(s, msg, "Posible estafa · texto/OCR", true)
-	default:
-		return true
 	}
+	if policy.textFailure != "" {
+		return m.review(nil, msg, policy.textFailure, true)
+	}
+	if graphic != "" {
+		return m.review(s, msg, graphic+" · revisión visual", true)
+	}
+	if ambiguous {
+		return m.review(s, msg, "SEXUAL · revisión visual", true)
+	}
+	if policy.risk+ocr >= reviewThreshold {
+		return m.review(s, msg, "Posible estafa · texto/OCR", true)
+	}
+	return true
 }

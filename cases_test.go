@@ -4,23 +4,60 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"sentinel/internal/automod"
 )
 
-func reviewManager(t *testing.T) *automod.Manager {
+func reviewManager(t *testing.T) (*automod.Manager, string) {
 	t.Helper()
-	m := automod.NewManager(filepath.Join(t.TempDir(), "config.json"))
+	path := filepath.Join(t.TempDir(), "config.json")
+	m := automod.NewManager(path)
 	t.Cleanup(m.CloseImages)
-	if err := m.UpdateConfig("100", func(c *automod.Config) { c.ReviewImages = true }); err != nil {
+	return m, path
+}
+
+// seedPendingCase prepares a legacy or manually created pending case. Scam
+// reference matches now act immediately; this keeps the case UI covered.
+func seedPendingCase(t *testing.T, configPath, guild string, c automod.Case) {
+	t.Helper()
+	dir := filepath.Join(filepath.Dir(configPath), "cases")
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	return m
+	path := filepath.Join(dir, guild+".json")
+	all := map[string]automod.Case{}
+	if b, err := os.ReadFile(path); err == nil {
+		if err := json.Unmarshal(b, &all); err != nil {
+			t.Fatal(err)
+		}
+	} else if !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	c.GuildID = guild
+	c.ChannelID = "6"
+	if c.Status == "" {
+		c.Status = "pending"
+	}
+	if c.Result == "" {
+		c.Result = "No se aplicó ninguna sanción; revisa el mensaje original."
+	}
+	c.CreatedAt = time.Now().UTC().Add(time.Duration(len(all)) * time.Millisecond)
+	c.UpdatedAt = c.CreatedAt
+	all[c.ID] = c
+	b, err := json.Marshal(all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func reviewSession(t *testing.T, reply *discordgo.Message, kicks *int) *discordgo.Session {
@@ -74,19 +111,16 @@ func TestUserCasesOpenOldestFromNextPage(t *testing.T)    { checkCasePages(t, "u
 
 func checkCasePages(t *testing.T, command string) {
 	t.Helper()
-	m := reviewManager(t)
+	m, path := reviewManager(t)
 	var reply discordgo.Message
 	var kicks int
 	s := reviewSession(t, &reply, &kicks)
 	option := &discordgo.ApplicationCommandInteractionDataOption{Name: command}
 	if command == "usuario" {
 		option.Options = []*discordgo.ApplicationCommandInteractionDataOption{{Name: "usuario", Type: discordgo.ApplicationCommandOptionUser, Value: "4"}}
-		if err := m.UpdateConfig("200", func(c *automod.Config) { c.ReviewImages = true }); err != nil {
-			t.Fatal(err)
-		}
 	}
 	add := func(id int, guild, user string) {
-		m.HandleScam(s, &discordgo.Message{ID: strconv.Itoa(id), GuildID: guild, Author: &discordgo.User{ID: user}}, "scam")
+		seedPendingCase(t, path, guild, automod.Case{ID: strconv.Itoa(id), UserID: user, Reason: "Posible estafa · texto", ReviewOnly: true})
 	}
 	for n := 1; n <= 21; n++ {
 		add(n, "100", "4")
@@ -134,7 +168,7 @@ func checkCasePages(t *testing.T, command string) {
 }
 
 func TestConfirmCaseDeniesRevokedKickPermission(t *testing.T) {
-	m := reviewManager(t)
+	m, path := reviewManager(t)
 	var reply discordgo.Message
 	var kicks, privateAcks, revokedReads int
 	s := reviewSession(t, &reply, &kicks)
@@ -158,7 +192,7 @@ func TestConfirmCaseDeniesRevokedKickPermission(t *testing.T) {
 		}
 		return base.RoundTrip(r)
 	})
-	m.HandleScam(s, &discordgo.Message{ID: "5", GuildID: "100", Author: &discordgo.User{ID: "4"}}, "scam")
+	seedPendingCase(t, path, "100", automod.Case{ID: "5", UserID: "4", Reason: "scam"})
 	i := &discordgo.Interaction{ID: "1", AppID: "2", Token: "token", GuildID: "100", Type: discordgo.InteractionMessageComponent,
 		Member: &discordgo.Member{User: &discordgo.User{ID: "3"}, Roles: []string{"20"}, Permissions: discordgo.PermissionKickMembers},
 		Data:   discordgo.MessageComponentInteractionData{CustomID: "case:view:5"},
@@ -189,11 +223,11 @@ func TestConfirmCaseDeniesRevokedKickPermission(t *testing.T) {
 }
 
 func TestConfirmCaseDeniesUnknownTargetRole(t *testing.T) {
-	m := reviewManager(t)
+	m, path := reviewManager(t)
 	var reply discordgo.Message
 	var kicks int
 	s := reviewSession(t, &reply, &kicks)
-	m.HandleScam(s, &discordgo.Message{ID: "5", GuildID: "100", ChannelID: "6", Author: &discordgo.User{ID: "4"}}, "scam")
+	seedPendingCase(t, path, "100", automod.Case{ID: "5", UserID: "4", Reason: "scam"})
 	handleCases(s, &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
 		ID: "1", AppID: "2", Token: "token", GuildID: "100", Member: &discordgo.Member{User: &discordgo.User{ID: "3"}},
 		Type: discordgo.InteractionMessageComponent, Data: discordgo.MessageComponentInteractionData{CustomID: "case:confirm:5"},
@@ -211,7 +245,7 @@ func TestConfirmCaseDeniesUnknownTargetRole(t *testing.T) {
 }
 
 func TestModerationReportAndStatus(t *testing.T) {
-	m := reviewManager(t)
+	m, _ := reviewManager(t)
 	var reply discordgo.Message
 	var kicks int
 	s := reviewSession(t, &reply, &kicks)

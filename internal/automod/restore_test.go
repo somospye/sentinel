@@ -8,7 +8,7 @@ import (
 
 func TestRestoreConfigAndPendingCase(t *testing.T) {
 	const guild, other = "100", "200"
-	settings := Config{LogChannelID: "301", EventsChannelID: "302", NSFWDetection: true, ReviewImages: true}
+	settings := Config{LogChannelID: "301", EventsChannelID: "302", NSFWDetection: true}
 	pending := Case{GuildID: guild, ID: "401", UserID: "501", Reason: "scam", Status: "pending"}
 	backup := t.TempDir()
 

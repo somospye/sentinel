@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"sentinel/internal/automod"
@@ -30,7 +29,7 @@ func configSession(t *testing.T, guild, channel string) *discordgo.Session {
 	if err := s.State.GuildAdd(&discordgo.Guild{ID: guild,
 		Channels: []*discordgo.Channel{{ID: channel, GuildID: guild}},
 		Members:  []*discordgo.Member{{User: s.State.User}},
-		Roles:    []*discordgo.Role{{ID: guild, Permissions: discordgo.PermissionViewChannel | discordgo.PermissionSendMessages | discordgo.PermissionEmbedLinks}},
+		Roles:    []*discordgo.Role{{ID: guild, Permissions: discordgo.PermissionViewChannel | discordgo.PermissionSendMessages | discordgo.PermissionEmbedLinks | discordgo.PermissionAttachFiles}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +41,7 @@ func TestHandleConfigRejectsEntireSetWhenSecondChannelIsInvalid(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	m := automod.NewManager(path)
 	t.Cleanup(m.CloseImages)
-	before := automod.Config{LogChannelID: "10", EventsChannelID: "11", ReviewImages: true}
+	before := automod.Config{LogChannelID: "10", EventsChannelID: "11", NSFWDetection: true}
 	if err := m.UpdateConfig(guild, func(c *automod.Config) { *c = before }); err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +183,7 @@ func TestHandleConfigSendsTestMessageOnlyAfterConfirmation(t *testing.T) {
 	}
 }
 
-func TestConfigAdjustRecordsImagePolicyOnlyAfterSave(t *testing.T) {
+func TestConfigAdjustPersistsDetectionOnlyAfterSave(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -200,7 +199,7 @@ func TestConfigAdjustRecordsImagePolicyOnlyAfterSave(t *testing.T) {
 	}
 	m := open()
 	s := configSession(t, "100", "20")
-	adjust := func(actor string, review bool) string {
+	adjust := func(value bool) string {
 		t.Helper()
 		var reply discordgo.Message
 		s.Client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -220,26 +219,21 @@ func TestConfigAdjustRecordsImagePolicyOnlyAfterSave(t *testing.T) {
 		})
 		handleConfig(s, &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
 			ID: "1", AppID: "2", Token: "token", GuildID: "100", Type: discordgo.InteractionApplicationCommand,
-			Member: &discordgo.Member{User: &discordgo.User{ID: actor}, Permissions: discordgo.PermissionManageGuild},
+			Member: &discordgo.Member{User: &discordgo.User{ID: "31"}, Permissions: discordgo.PermissionManageGuild},
 			Data: discordgo.ApplicationCommandInteractionData{Name: "config", Options: []*discordgo.ApplicationCommandInteractionDataOption{
-				{Name: "ajustar", Type: discordgo.ApplicationCommandOptionSubCommand, Options: []*discordgo.ApplicationCommandInteractionDataOption{{Name: "revisar-imagenes", Type: discordgo.ApplicationCommandOptionBoolean, Value: review}}},
+				{Name: "ajustar", Type: discordgo.ApplicationCommandOptionSubCommand, Options: []*discordgo.ApplicationCommandInteractionDataOption{{Name: "nsfw-detection", Type: discordgo.ApplicationCommandOptionBoolean, Value: value}}},
 			}},
 		}}, m, "")
 		return reply.Content
 	}
-	for _, choice := range []struct {
-		actor  string
-		review bool
-	}{{"31", true}, {"32", false}} {
-		start := time.Now()
-		reply := adjust(choice.actor, choice.review)
-		end := time.Now()
+	for _, choice := range []bool{true, false} {
+		reply := adjust(choice)
 		if !strings.Contains(reply, "Configuración de Sentinel") {
 			t.Fatal(reply)
 		}
 		m = open()
 		c := m.ConfigFor("100")
-		if c.ReviewImages != choice.review || c.ImagePolicyChosenBy != choice.actor || c.ImagePolicyChosenAt.Before(start) || c.ImagePolicyChosenAt.After(end) {
+		if c.NSFWDetection != choice {
 			t.Fatalf("incorrect persisted choice: %+v", c)
 		}
 		if other := m.ConfigFor("200"); other != (automod.Config{}) {
@@ -251,7 +245,7 @@ func TestConfigAdjustRecordsImagePolicyOnlyAfterSave(t *testing.T) {
 	if err := os.Rename(dir, dir+"-offline"); err != nil {
 		t.Fatal(err)
 	}
-	if reply := adjust("33", true); !strings.Contains(reply, "No se guardó ningún cambio") {
+	if reply := adjust(true); !strings.Contains(reply, "No se guardó ningún cambio") {
 		t.Fatal(reply)
 	}
 	if got := m.ConfigFor("100"); got != before {
@@ -266,9 +260,9 @@ func TestConfigAdjustRecordsImagePolicyOnlyAfterSave(t *testing.T) {
 }
 
 func TestConfigPanelExplainsNextStepAndUnavailableDetector(t *testing.T) {
-	cfg := automod.Config{NSFWDetection: true, ReviewImages: true}
+	cfg := automod.Config{NSFWDetection: true}
 	text, rows := configPanel(cfg, false)
-	if len(rows) != 1 || !strings.Contains(text, "Falta configurar") || !strings.Contains(text, "Detector no disponible") || !strings.Contains(text, "Revisión por moderadores") {
+	if len(rows) != 1 || !strings.Contains(text, "Falta configurar") || !strings.Contains(text, "Detector no disponible") || !strings.Contains(text, "expulsión y borrado automáticos") {
 		t.Fatal(text)
 	}
 	cfg.LogChannelID = "123"

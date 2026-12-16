@@ -29,18 +29,14 @@ type BotSession interface {
 }
 
 type Config struct {
-	SemanticDetection   bool      `json:"semantic_detection,omitempty"`
-	ReviewSexual        bool      `json:"review_sexual,omitempty"`
-	GoreDetection       bool      `json:"gore_detection,omitempty"`
-	ViolenceDetection   bool      `json:"violence_detection,omitempty"`
-	SensitiveDetection  bool      `json:"sensitive_detection,omitempty"`
-	OCRDetection        bool      `json:"ocr_detection,omitempty"`
-	ReviewImages        bool      `json:"review_images"`
-	ImagePolicyChosenBy string    `json:"image_policy_chosen_by,omitempty"`
-	ImagePolicyChosenAt time.Time `json:"image_policy_chosen_at,omitzero"`
-	LogChannelID        string    `json:"log_channel_id"`
-	EventsChannelID     string    `json:"events_channel_id"`
-	NSFWDetection       bool      `json:"nsfw_detection"`
+	SemanticDetection  bool   `json:"semantic_detection,omitempty"`
+	GoreDetection      bool   `json:"gore_detection,omitempty"`
+	ViolenceDetection  bool   `json:"violence_detection,omitempty"`
+	SensitiveDetection bool   `json:"sensitive_detection,omitempty"`
+	OCRDetection       bool   `json:"ocr_detection,omitempty"`
+	LogChannelID       string `json:"log_channel_id"`
+	EventsChannelID    string `json:"events_channel_id"`
+	NSFWDetection      bool   `json:"nsfw_detection"`
 }
 
 type Manager struct {
@@ -162,16 +158,14 @@ func isImageAttachment(att *discordgo.MessageAttachment) bool {
 	if att == nil {
 		return false
 	}
-	if legacyImageAttachment(att) || strings.HasPrefix(strings.ToLower(att.ContentType), "image/") || (att.Width > 0 && att.Height > 0 && !strings.HasPrefix(strings.ToLower(att.ContentType), "video/")) {
+	if strings.HasPrefix(strings.ToLower(att.ContentType), "image/") || (att.Width > 0 && att.Height > 0 && !strings.HasPrefix(strings.ToLower(att.ContentType), "video/")) {
 		return true
 	}
-
 	// Algunos payloads (incluidas ediciones) pueden no traer ContentType.
 	switch strings.ToLower(filepath.Ext(att.Filename)) {
-	case ".avif", ".heic", ".svg", ".tiff", ".apng":
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".avif", ".heic", ".svg", ".tiff", ".apng":
 		return true
 	}
-
 	return false
 }
 
@@ -237,36 +231,4 @@ func (m *Manager) LoadConfig() {
 		return
 	}
 	m.GuildConfig = loaded
-}
-
-// Expand coverage, not automatic penalties. Keep the original action scope
-// separate from the common detector policy for new posts and edits.
-func legacyImageAttachment(a *discordgo.MessageAttachment) bool {
-	switch strings.ToLower(filepath.Ext(a.Filename)) {
-	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp":
-		return true
-	}
-	return strings.HasPrefix(a.ContentType, "image/")
-}
-func legacyImageAction(msg *discordgo.Message, edit bool, now time.Time) bool {
-	n := 0
-	for _, a := range msg.Attachments {
-		if !isImageAttachment(a) {
-			continue
-		}
-		if !legacyImageAttachment(a) {
-			return false
-		}
-		n++
-	}
-	if edit {
-		return n >= 3
-	}
-	// Missing history is not evidence of inactivity. For a single image,
-	// only a recent join verified by Discord retains the old action policy.
-	if n != 1 || msg.Member == nil {
-		return n >= 2
-	}
-	age := now.Sub(msg.Member.JoinedAt)
-	return age >= 0 && age < 7*24*time.Hour
 }

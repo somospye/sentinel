@@ -13,27 +13,29 @@ import (
 	ort "github.com/yalue/onnxruntime_go"
 )
 
-// CLIP similarities are not probabilities. Compare against neutral controls;
-// close calls are only grounds for a human to look at the original message.
+// CLIP similarities are not probabilities. Compare against neutral controls
+// and require a clear positive margin: a category that is merely close to the
+// neutral control is not evidence and must not generate review cases.
+const visualMargin = 0.02
+
 type visualScores map[string]float32
 
 func (v visualScores) category(c Config) string {
-	best := v["neutral"] - 0.01
-	label := ""
+	neutral, ok := v["neutral"]
+	if !ok {
+		return ""
+	}
 	for _, p := range []struct {
 		key, reason string
 		enabled     bool
 	}{
 		{"gore", "GORE", c.GoreDetection}, {"violence", "VIOLENCIA", c.ViolenceDetection}, {"sensitive", "SENSIBLE", c.SensitiveDetection},
 	} {
-		if score, ok := v[p.key]; ok && p.enabled && score > best {
-			best, label = score, p.reason
+		if score, exists := v[p.key]; exists && p.enabled && score-neutral >= visualMargin {
+			return p.reason
 		}
 	}
-	if label != "" && best < v["neutral"]+0.01 {
-		return "SUSPICIOUS · " + label
-	}
-	return label
+	return ""
 }
 
 type graphicClassifier interface {

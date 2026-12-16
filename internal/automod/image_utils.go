@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"image"
 	"image/gif"
-	_ "image/jpeg"
+	"image/jpeg"
 	_ "image/png"
 	"io"
 	"net/http"
@@ -21,6 +21,51 @@ func resizeImage(img image.Image, width, height int) image.Image {
 	dst := image.NewRGBA(image.Rect(0, 0, width, height))
 	draw.CatmullRom.Scale(dst, dst.Bounds(), img, img.Bounds(), draw.Over, nil)
 	return dst
+}
+
+func centerCrop(img image.Image) image.Image {
+	bounds := img.Bounds()
+	w, h := bounds.Dx(), bounds.Dy()
+	cropSize := int(float64(min(w, h)) * 0.65)
+	if cropSize < 100 {
+		cropSize = min(w, h)
+	}
+	startX := bounds.Min.X + (w-cropSize)/2
+	startY := bounds.Min.Y + (h-cropSize)/2
+	cropped := image.NewRGBA(image.Rect(0, 0, cropSize, cropSize))
+	draw.Draw(cropped, cropped.Bounds(), img, image.Point{X: startX, Y: startY}, draw.Src)
+	return cropped
+}
+
+func pixelate(img image.Image, blockSize int) image.Image {
+	if blockSize < 1 {
+		blockSize = 1
+	}
+	bounds := img.Bounds()
+	smallW := max(1, bounds.Dx()/blockSize)
+	smallH := max(1, bounds.Dy()/blockSize)
+	small := image.NewRGBA(image.Rect(0, 0, smallW, smallH))
+	draw.NearestNeighbor.Scale(small, small.Bounds(), img, bounds, draw.Over, nil)
+	dst := image.NewRGBA(bounds)
+	draw.NearestNeighbor.Scale(dst, bounds, small, small.Bounds(), draw.Over, nil)
+	return dst
+}
+
+// cropEvidence produces a compact JPEG for the staff log. A positive block
+// size pixelates it first; the unscaled original is never re-uploaded.
+func cropEvidence(img image.Image, blockSize, quality int) []byte {
+	if img == nil {
+		return nil
+	}
+	evidence := centerCrop(img)
+	if blockSize > 0 {
+		evidence = pixelate(evidence, blockSize)
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, evidence, &jpeg.Options{Quality: quality}); err != nil {
+		return nil
+	}
+	return buf.Bytes()
 }
 
 func loadImage(path string) (image.Image, error) {

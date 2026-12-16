@@ -62,14 +62,9 @@ func (m *Manager) AnalyzeMessageEdit(s BotSession, event *discordgo.MessageUpdat
 		// A revision is enough to revoke authority, even if REST is slow or
 		// cannot identify the author. Do not mark an unresolved event as seen:
 		// a subsequent complete payload must still be analysed.
-		if validID(msg.GuildID) && validID(msg.ID) {
-			m.mu.Lock()
-			delete(m.seen, "latest:"+msg.GuildID+":"+msg.ID)
-			m.mu.Unlock()
-			if m.cases != nil {
-				if _, err := m.cases.invalidateConfirmation(&msg); err != nil {
-					m.alert(s, &msg, "no se pudo actualizar la revisión de la edición")
-				}
+		if validID(msg.GuildID) && validID(msg.ID) && m.cases != nil {
+			if _, err := m.cases.invalidateConfirmation(&msg); err != nil {
+				m.alert(s, &msg, "no se pudo actualizar la revisión de la edición")
 			}
 		}
 		if noPayload {
@@ -179,12 +174,15 @@ func (m *Manager) analyze(s BotSession, msg *discordgo.Message, edit, partial bo
 		}
 	}
 	m.recordText(msg.GuildID, edit, d.reason != "" || risk >= reviewThreshold)
-	var action ActionResult
-	if d.reason != "" {
-		action = m.TakeAction(s, msg, d.reason, d.timeout)
+	hasImages := countImageAttachments(msg.Attachments) > 0
+	if d.reason != "" && !hasImages {
+		m.TakeAction(s, msg, d.reason, d.timeout)
 	}
-	if countImageAttachments(msg.Attachments) > 0 {
-		m.analyzeImages(s, msg, imagePolicy{cfg: cfg, risk: risk, textAction: d.reason != "", storeFailed: action.storeFailed, textFailure: failure, revision: now.Add(5 * time.Minute), legacy: !partial && legacyImageAction(msg, edit, now)})
+	if hasImages {
+		// Wait for the image scan before applying a text action. A reference
+		// match must still kick and purge even if the message also tripped a
+		// text rule; resolve decides which single action applies.
+		m.analyzeImages(s, msg, imagePolicy{cfg: cfg, risk: risk, textDecision: d, textFailure: failure})
 	} else if incomplete {
 		if !m.review(nil, msg, failure, true) {
 			m.alert(s, msg, "no se pudo guardar la revisión")
@@ -216,6 +214,5 @@ func (m *Manager) acceptEvent(messageKey, key string, now time.Time) bool {
 		return false
 	}
 	m.seen[key] = now.Add(5 * time.Minute)
-	m.seen["latest:"+messageKey] = m.seen[key]
 	return true
 }

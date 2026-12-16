@@ -55,6 +55,14 @@ func (c *fixtureClassifier) Classify(img image.Image) (bool, float32, error) {
 }
 func (*fixtureClassifier) Close() {}
 
+type scoreClassifier struct {
+	hit   bool
+	score float32
+}
+
+func (c scoreClassifier) Classify(image.Image) (bool, float32, error) { return c.hit, c.score, nil }
+func (scoreClassifier) Close()                                        {}
+
 func TestMissingNSFWModelWarnsWithoutDisablingTextModeration(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		// A one-pixel PNG decodes successfully and does not match fixtureScanner.
@@ -89,7 +97,7 @@ func TestMissingNSFWModelWarnsWithoutDisablingTextModeration(t *testing.T) {
 	}
 }
 
-func TestScamReviewPrecedesNSFW(t *testing.T) {
+func TestScamMatchTakesPrecedenceOverNSFW(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		width := 1
 		if r.URL.Path == "/scam" {
@@ -103,7 +111,7 @@ func TestScamReviewPrecedesNSFW(t *testing.T) {
 	for _, order := range [][]string{{"nsfw", "scam"}, {"scam", "nsfw"}} {
 		t.Run(strings.Join(order, "_then_"), func(t *testing.T) {
 			classifier := &fixtureClassifier{}
-			m := &Manager{Scanner: fixtureScanner{}, NSFW: classifier, cases: NewCaseStore(t.TempDir()), GuildConfig: map[string]*Config{"2": {NSFWDetection: true, ReviewImages: true}}, messageHistory: make(map[string][]messageEntry)}
+			m := &Manager{Scanner: fixtureScanner{}, NSFW: classifier, cases: NewCaseStore(t.TempDir()), GuildConfig: map[string]*Config{"2": {NSFWDetection: true, LogChannelID: "staff"}}, messageHistory: make(map[string][]messageEntry)}
 			msg := &discordgo.Message{ID: "1", GuildID: "2", ChannelID: "3", Author: &discordgo.User{ID: "4"}}
 			for _, kind := range order {
 				msg.Attachments = append(msg.Attachments, &discordgo.MessageAttachment{ContentType: "image/png", URL: server.URL + "/" + kind})
@@ -111,17 +119,175 @@ func TestScamReviewPrecedesNSFW(t *testing.T) {
 			s := &actionSession{}
 			m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: msg})
 			m.imageJobs.stop()
-			if order[0] == "nsfw" && classifier.hits != 1 {
-				t.Fatal("NSFW fixture was not classified before the scam match")
+			c, err := m.GetCase(msg.GuildID, msg.ID)
+			if err != nil || c.Kick != Applied || c.Status != "closed" || c.Reason != ScamImageReason {
+				t.Fatalf("want an immediate closed scam case with kick, got %+v (err=%v)", c, err)
 			}
-			cases, err := m.ListCases(msg.GuildID, "", false)
-			if err != nil || len(cases) != 1 || cases[0].ID != msg.ID || cases[0].Status != "pending" || cases[0].Reason != ScamImageReason {
-				t.Fatalf("want one pending scam case, got %+v (err=%v)", cases, err)
+			if s.kicks != 1 || s.timeouts != 0 || s.deletes == 0 {
+				t.Fatalf("unexpected actions: deletes=%d timeouts=%d kicks=%d", s.deletes, s.timeouts, s.kicks)
 			}
-			if s.deletes != 0 || s.timeouts != 0 || s.kicks != 0 {
-				t.Fatalf("unexpected sanctions: deletes=%d timeouts=%d kicks=%d", s.deletes, s.timeouts, s.kicks)
+			if s.sends != 1 || s.noticeChannel != "staff" || s.notice == nil || len(s.notice.Files) != 1 || s.notice.Embeds[0].Image == nil {
+				t.Fatalf("expected one scam log notice with evidence, got sends=%d channel=%q notice=%+v", s.sends, s.noticeChannel, s.notice)
 			}
 		})
+	}
+}
+
+func TestNSFWCensorsAndLogsEvenForLegacySingleImage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if err := png.Encode(w, image.NewGray(image.Rect(0, 0, 1, 1))); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	classifier := &fixtureClassifier{}
+	m := &Manager{
+		Scanner: fixtureScanner{}, NSFW: classifier, cases: NewCaseStore(t.TempDir()),
+		GuildConfig:    map[string]*Config{"2": {NSFWDetection: true, LogChannelID: "staff"}},
+		messageHistory: make(map[string][]messageEntry),
+	}
+	msg := &discordgo.Message{ID: "1", GuildID: "2", ChannelID: "3", Author: &discordgo.User{ID: "4"},
+		Member:      &discordgo.Member{JoinedAt: time.Now().Add(-60 * 24 * time.Hour)},
+		Attachments: []*discordgo.MessageAttachment{{ContentType: "image/png", URL: server.URL}},
+	}
+	s := &actionSession{}
+	m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: msg})
+	m.imageJobs.stop()
+	c, err := m.GetCase("2", "1")
+	if err != nil || c.Deletion != Applied || c.Timeout != Applied || c.Kick != "" {
+		t.Fatalf("want censored message and timeout, got %+v (err=%v)", c, err)
+	}
+	if s.deletes != 1 || s.timeouts != 1 || s.kicks != 0 {
+		t.Fatalf("unexpected actions: deletes=%d timeouts=%d kicks=%d", s.deletes, s.timeouts, s.kicks)
+	}
+	if s.sends != 1 || s.noticeChannel != "staff" || s.notice == nil || len(s.notice.Embeds) != 1 || !strings.Contains(s.notice.Embeds[0].Description, "Contenido NSFW") {
+		t.Fatalf("expected a NSFW log notice, got sends=%d channel=%q notice=%+v", s.sends, s.noticeChannel, s.notice)
+	}
+	if len(s.notice.Files) != 1 || s.notice.Files[0].Name != "evidence.jpg" || s.notice.Embeds[0].Image == nil {
+		t.Fatalf("expected pixelated NSFW evidence in the log, got files=%d", len(s.notice.Files))
+	}
+}
+
+func TestNSFWCensorsAboveThreshold(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if err := png.Encode(w, image.NewGray(image.Rect(0, 0, 1, 1))); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	for _, tc := range []struct {
+		name       string
+		score      float32
+		wantCensor bool
+	}{
+		{"below", 0.69, false},
+		{"threshold", 0.7, true},
+		{"above", 0.9, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &Manager{
+				Scanner: fixtureScanner{}, NSFW: scoreClassifier{hit: tc.score >= 0.5, score: tc.score}, cases: NewCaseStore(t.TempDir()),
+				GuildConfig:    map[string]*Config{"2": {NSFWDetection: true, LogChannelID: "staff"}},
+				messageHistory: make(map[string][]messageEntry),
+			}
+			s := &actionSession{}
+			m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: coverageMessage(server.URL)})
+			m.imageJobs.stop()
+			c, err := m.GetCase("2", "1")
+			if tc.wantCensor {
+				if err != nil || c.Deletion != Applied || c.Timeout != Applied || c.Kick != "" {
+					t.Fatalf("NSFW score %.2f was not censored: %+v (err=%v)", tc.score, c, err)
+				}
+				if s.deletes != 1 || s.timeouts != 1 || s.kicks != 0 || s.sends != 1 {
+					t.Fatalf("unexpected actions: deletes=%d timeouts=%d kicks=%d sends=%d", s.deletes, s.timeouts, s.kicks, s.sends)
+				}
+				return
+			}
+			if err != nil || !c.ReviewOnly || c.Status != "pending" || !strings.Contains(c.Reason, "SEXUAL") {
+				t.Fatalf("NSFW score %.2f should stay in review: %+v (err=%v)", tc.score, c, err)
+			}
+			if s.deletes != 0 || s.timeouts != 0 || s.kicks != 0 {
+				t.Fatalf("below-threshold score was sanctioned: deletes=%d timeouts=%d kicks=%d", s.deletes, s.timeouts, s.kicks)
+			}
+		})
+	}
+}
+
+func TestTextActionDoesNotPreventScamKick(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if err := png.Encode(w, image.NewGray(image.Rect(0, 0, 2, 1))); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	m := &Manager{
+		Scanner: fixtureScanner{}, cases: NewCaseStore(t.TempDir()),
+		GuildConfig: map[string]*Config{"2": {}}, SpamFilters: SpamFilterList,
+		messageHistory: make(map[string][]messageEntry),
+	}
+	msg := coverageMessage(server.URL)
+	msg.Content = "https://example.click"
+	s := &actionSession{}
+	m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: msg})
+	m.imageJobs.stop()
+	c, err := m.GetCase("2", "1")
+	if err != nil || c.Reason != ScamImageReason || c.Kick != Applied {
+		t.Fatalf("want scam kick after text rule, got %+v (err=%v)", c, err)
+	}
+	if s.kicks != 1 || s.deletes == 0 || s.timeouts != 0 {
+		t.Fatalf("unexpected actions: deletes=%d timeouts=%d kicks=%d", s.deletes, s.timeouts, s.kicks)
+	}
+}
+
+type fixtureGraphic visualScores
+
+func (g fixtureGraphic) classify(image.Image) (visualScores, error) { return visualScores(g), nil }
+func (fixtureGraphic) Close()                                       {}
+
+func TestGoreCloseCallIsNotReviewed(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if err := png.Encode(w, image.NewGray(image.Rect(0, 0, 1, 1))); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	m := &Manager{
+		Scanner: fixtureScanner{}, cases: NewCaseStore(t.TempDir()),
+		GuildConfig: map[string]*Config{"2": {GoreDetection: true}}, messageHistory: make(map[string][]messageEntry),
+		graphic: fixtureGraphic{"gore": 0.2373, "violence": 0.2341, "sensitive": 0.2186, "neutral": 0.2400},
+	}
+	s := &actionSession{}
+	m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: coverageMessage(server.URL)})
+	m.imageJobs.stop()
+	if _, err := m.GetCase("2", "1"); err == nil {
+		t.Fatal("a score below the neutral control generated a review case")
+	}
+	if s.kicks+s.deletes+s.timeouts+s.sends != 0 {
+		t.Fatalf("unexpected actions: %+v", s)
+	}
+}
+
+func TestClearGoreIsReviewed(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if err := png.Encode(w, image.NewGray(image.Rect(0, 0, 1, 1))); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	m := &Manager{
+		Scanner: fixtureScanner{}, cases: NewCaseStore(t.TempDir()),
+		GuildConfig: map[string]*Config{"2": {GoreDetection: true}}, messageHistory: make(map[string][]messageEntry),
+		graphic: fixtureGraphic{"gore": 0.27, "violence": 0.24, "sensitive": 0.30, "neutral": 0.22},
+	}
+	s := &actionSession{}
+	m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: coverageMessage(server.URL)})
+	m.imageJobs.stop()
+	c, err := m.GetCase("2", "1")
+	if err != nil || !c.ReviewOnly || c.Status != "pending" || !strings.Contains(c.Reason, "GORE") {
+		t.Fatalf("want a gore review case, got %+v (err=%v)", c, err)
+	}
+	if s.kicks+s.deletes+s.timeouts != 0 {
+		t.Fatalf("unexpected actions: %+v", s)
 	}
 }
 
