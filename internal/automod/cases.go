@@ -269,14 +269,6 @@ func (m *Manager) startAction(s BotSession, msg *discordgo.Message, reason strin
 	return err
 }
 
-// A reference match is an immediate kick and cleanup. It is not subject to
-// the review or legacy-image policies used by the uncertain detectors.
-func (m *Manager) HandleScam(s BotSession, msg *discordgo.Message, reason string, evidence ...[]byte) bool {
-	if msg == nil || msg.Author == nil {
-		return false
-	}
-	return !m.KickAndPurge(s, msg, reason, evidence...).storeFailed
-}
 func (m *Manager) review(s BotSession, msg *discordgo.Message, reason string, manual bool) bool {
 	if m.cases == nil {
 		return false

@@ -168,7 +168,7 @@ func TestHandleConfigSendsTestMessageOnlyAfterConfirmation(t *testing.T) {
 		}
 		return reply
 	}
-	_, rows := configPanel(m.ConfigFor(guild), false)
+	_, rows := configPanel(m.ConfigFor(guild), false, false)
 	probe := rows[1].(discordgo.ActionsRow).Components[0].(discordgo.Button)
 	prompt := click("101", probe.CustomID, 0)
 	if !strings.Contains(prompt.Content, "¿Enviar") || !strings.Contains(prompt.Content, "<#20>") || len(prompt.Components) != 1 {
@@ -221,7 +221,10 @@ func TestConfigAdjustPersistsDetectionOnlyAfterSave(t *testing.T) {
 			ID: "1", AppID: "2", Token: "token", GuildID: "100", Type: discordgo.InteractionApplicationCommand,
 			Member: &discordgo.Member{User: &discordgo.User{ID: "31"}, Permissions: discordgo.PermissionManageGuild},
 			Data: discordgo.ApplicationCommandInteractionData{Name: "config", Options: []*discordgo.ApplicationCommandInteractionDataOption{
-				{Name: "ajustar", Type: discordgo.ApplicationCommandOptionSubCommand, Options: []*discordgo.ApplicationCommandInteractionDataOption{{Name: "nsfw-detection", Type: discordgo.ApplicationCommandOptionBoolean, Value: value}}},
+				{Name: "ajustar", Type: discordgo.ApplicationCommandOptionSubCommand, Options: []*discordgo.ApplicationCommandInteractionDataOption{
+					{Name: "nsfw-detection", Type: discordgo.ApplicationCommandOptionBoolean, Value: value},
+					{Name: "deepseek-scam", Type: discordgo.ApplicationCommandOptionBoolean, Value: value},
+				}},
 			}},
 		}}, m, "")
 		return reply.Content
@@ -233,7 +236,7 @@ func TestConfigAdjustPersistsDetectionOnlyAfterSave(t *testing.T) {
 		}
 		m = open()
 		c := m.ConfigFor("100")
-		if c.NSFWDetection != choice {
+		if c.NSFWDetection != choice || c.DeepSeekScam != choice {
 			t.Fatalf("incorrect persisted choice: %+v", c)
 		}
 		if other := m.ConfigFor("200"); other != (automod.Config{}) {
@@ -260,13 +263,13 @@ func TestConfigAdjustPersistsDetectionOnlyAfterSave(t *testing.T) {
 }
 
 func TestConfigPanelExplainsNextStepAndUnavailableDetector(t *testing.T) {
-	cfg := automod.Config{NSFWDetection: true}
-	text, rows := configPanel(cfg, false)
-	if len(rows) != 1 || !strings.Contains(text, "Falta configurar") || !strings.Contains(text, "Detector no disponible") || !strings.Contains(text, "expulsión y borrado automáticos") {
+	cfg := automod.Config{NSFWDetection: true, DeepSeekScam: true}
+	text, rows := configPanel(cfg, false, false)
+	if len(rows) != 1 || !strings.Contains(text, "Falta configurar") || !strings.Contains(text, "Detector no disponible") || !strings.Contains(text, "solo revisión humana") || !strings.Contains(text, "sin clave") {
 		t.Fatal(text)
 	}
 	cfg.LogChannelID = "123"
-	text, rows = configPanel(cfg, false)
+	text, rows = configPanel(cfg, false, false)
 	if !strings.Contains(text, "<#123>") || len(rows) != 2 {
 		t.Fatal(text)
 	}

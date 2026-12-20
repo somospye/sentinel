@@ -41,13 +41,14 @@ func (j *imageJobs) submit(work func()) bool {
 const nsfwCensorThreshold = 0.7
 
 type scan struct {
-	scam, sexual, ambiguous bool
-	scamEvidence            []byte
-	sexualEvidence          []byte
-	graphic                 string
-	ocrRisk                 int
-	failure                 string
-	complete                map[string]bool
+	sexual, ambiguous bool
+	scamMatch         bool // Local match, even if the second opinion clears it.
+	scamReason        string
+	sexualEvidence    []byte
+	graphic           string
+	ocrRisk           int
+	failure           string
+	complete          map[string]bool
 }
 
 type cacheKey struct {
@@ -87,6 +88,16 @@ func (m *Manager) scanImage(guild string, img image.Image, cfg Config) scan {
 		return result
 	}
 	result = m.infer(guild, img, cfg)
+	if result.failure != "" {
+		// Retry only local inference, never a paid request.
+		result = m.infer(guild, img, cfg)
+	}
+	// Keep incomplete or potentially sensitive images local. Consent may
+	// have been revoked while the download was queued.
+	if cfg.DeepSeekScam && result.scamMatch && result.failure == "" &&
+		!result.sexual && !result.ambiguous && result.graphic == "" && m.ConfigFor(guild).DeepSeekScam {
+		m.refineScam(&result, img)
+	}
 	if result.failure == "" {
 		c.mu.Lock()
 		if c.items == nil || len(c.items) >= 512 {
@@ -107,10 +118,10 @@ func (m *Manager) infer(guild string, img image.Image, cfg Config) scan {
 	} else if hit, err := m.Scanner.CompareGuild(guild, img); err != nil {
 		r.failure = "fallo de comparación"
 	} else {
-		r.scam = hit
 		r.complete["scam"] = true
 		if hit {
-			r.scamEvidence = cropEvidence(img, 0, 75)
+			r.scamMatch = true
+			r.scamReason = ScamImageReason
 		}
 	}
 	if cfg.NSFWDetection {
@@ -179,6 +190,10 @@ type imagePolicy struct {
 
 func (m *Manager) analyzeImages(s BotSession, msg *discordgo.Message, policy imagePolicy) {
 	cfg := policy.cfg
+	// Don't send anything when a text rule already determines the action.
+	if policy.textDecision.reason != "" {
+		cfg.DeepSeekScam = false
+	}
 	var urls []string
 	for _, a := range msg.Attachments {
 		if isImageAttachment(a) {
@@ -212,11 +227,10 @@ func (m *Manager) analyzeImages(s BotSession, msg *discordgo.Message, policy ima
 					continue
 				}
 				results[i] = m.scanImage(meta.GuildID, img, cfg)
-				if results[i].failure == "" {
-					break
+				// Only the first local match can use a paid check per event.
+				if results[i].scamMatch {
+					cfg.DeepSeekScam = false
 				}
-				// Retry failed inference once, without downloading the pixels again.
-				results[i] = m.scanImage(meta.GuildID, img, cfg)
 				break
 			}
 		}
@@ -233,17 +247,16 @@ func (m *Manager) analyzeImages(s BotSession, msg *discordgo.Message, policy ima
 
 func (m *Manager) resolve(s BotSession, msg *discordgo.Message, policy imagePolicy, results []scan) bool {
 	cfg := policy.cfg
-	var scam, sexual, ambiguous bool
-	var scamEvidence, sexualEvidence []byte
-	var failure, graphic string
+	var sexual, ambiguous bool
+	var sexualEvidence []byte
+	var scamReason, failure, graphic string
 	var ocr int
 	for _, r := range results {
 		m.endImage(msg.GuildID, cfg, r)
-		scam = scam || r.scam
 		sexual = sexual || r.sexual
 		ambiguous = ambiguous || r.ambiguous
-		if len(scamEvidence) == 0 && len(r.scamEvidence) > 0 {
-			scamEvidence = r.scamEvidence
+		if scamReason == "" {
+			scamReason = r.scamReason
 		}
 		if len(sexualEvidence) == 0 && len(r.sexualEvidence) > 0 {
 			sexualEvidence = r.sexualEvidence
@@ -259,16 +272,15 @@ func (m *Manager) resolve(s BotSession, msg *discordgo.Message, policy imagePoli
 	if failure != "" {
 		m.alert(s, msg, failure)
 	}
-	// A reference match is confirmed evidence even if another optional
-	// detector failed. Scam and NSFW always take their direct action first.
-	if scam {
-		return m.HandleScam(s, msg, ScamImageReason, scamEvidence)
-	}
+	// Only independent NSFW or text rules can authorize an action.
 	if sexual {
 		return !m.TakeAction(s, msg, "Contenido NSFW", 7*24*time.Hour, sexualEvidence).storeFailed
 	}
 	if policy.textDecision.reason != "" {
 		return !m.TakeAction(s, msg, policy.textDecision.reason, policy.textDecision.timeout).storeFailed
+	}
+	if scamReason != "" {
+		return m.review(s, msg, scamReason, true)
 	}
 	if failure != "" {
 		return m.review(nil, msg, "ERROR · análisis incompleto: "+failure, true)

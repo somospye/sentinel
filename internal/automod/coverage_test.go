@@ -45,8 +45,11 @@ func TestImageCoverageCreateAndEdit(t *testing.T) {
 			if err != nil || c.Reason != ScamImageReason {
 				t.Fatalf("case=%+v error=%v", c, err)
 			}
-			if s.kicks != 1 || c.Kick != Applied || c.Status != "closed" || s.deletes == 0 {
-				t.Errorf("expected immediate kick and deletion, got %+v, kick calls=%d, delete calls=%d", c, s.kicks, s.deletes)
+			if !c.ReviewOnly || c.Status != "pending" || m.ConfirmCase(s, "2", "1", "8") == nil {
+				t.Errorf("a visual match must only allow manual review: %+v", c)
+			}
+			if s.kicks+s.deletes+s.timeouts+s.channelLists != 0 {
+				t.Fatal("visual match triggered enforcement")
 			}
 		})
 	}

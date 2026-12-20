@@ -128,7 +128,40 @@ func TestNativeSafetyModels(t *testing.T) {
 	t.Logf("completed: %v", r.complete)
 }
 
-// Only the native smoke test needs the deployment layout and real model.
+// Exercise the real catalog, download and message path without a provider key.
+func TestNativeScamReferenceOnlyOpensReview(t *testing.T) {
+	t.Chdir("../..")
+	ort.SetSharedLibraryPath(GetSharedLibPath())
+	if err := ort.InitializeEnvironment(); err != nil {
+		t.Fatal(err)
+	}
+	defer ort.DestroyEnvironment()
+	m := coverageManager(t)
+	scanner := CLIPScan()
+	if scanner == nil {
+		t.Fatal("scam model unavailable")
+	}
+	m.Scanner = scanner
+	defer m.CloseImages()
+	if err := scanner.LoadScamImages("assets/scam"); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.FileServer(http.Dir("assets/scam")))
+	defer server.Close()
+	m.GuildConfig["2"] = &Config{DeepSeekScam: true, LogChannelID: "staff"}
+	msg := coverageMessage(server.URL + "/scam_1780419617.png")
+	s := &actionSession{}
+	m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: msg})
+	m.imageJobs.stop()
+	c, err := m.GetCase(msg.GuildID, msg.ID)
+	if err != nil || !c.ReviewOnly || c.Status != "pending" || !strings.Contains(c.Reason, "DeepSeek no disponible") {
+		t.Fatalf("expected local review without a key: %+v, %v", c, err)
+	}
+	if s.kicks+s.channelLists+s.deletes+s.timeouts != 0 || s.notice == nil || len(s.notice.Files) != 0 {
+		t.Fatalf("unexpected actions or evidence: %+v", s)
+	}
+}
+
 func TestNativeScamInference(t *testing.T) {
 	t.Chdir("../..")
 	ort.SetSharedLibraryPath(GetSharedLibPath())

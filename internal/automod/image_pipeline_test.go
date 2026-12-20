@@ -97,7 +97,7 @@ func TestMissingNSFWModelWarnsWithoutDisablingTextModeration(t *testing.T) {
 	}
 }
 
-func TestScamMatchTakesPrecedenceOverNSFW(t *testing.T) {
+func TestScamMatchDoesNotOverrideIndependentNSFWAction(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		width := 1
 		if r.URL.Path == "/scam" {
@@ -120,14 +120,14 @@ func TestScamMatchTakesPrecedenceOverNSFW(t *testing.T) {
 			m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: msg})
 			m.imageJobs.stop()
 			c, err := m.GetCase(msg.GuildID, msg.ID)
-			if err != nil || c.Kick != Applied || c.Status != "closed" || c.Reason != ScamImageReason {
-				t.Fatalf("want an immediate closed scam case with kick, got %+v (err=%v)", c, err)
+			if err != nil || c.Kick != "" || c.Timeout != Applied || c.Reason != "Contenido NSFW" {
+				t.Fatalf("want only the independent NSFW action, got %+v (err=%v)", c, err)
 			}
-			if s.kicks != 1 || s.timeouts != 0 || s.deletes == 0 {
+			if s.kicks != 0 || s.timeouts != 1 || s.deletes != 1 {
 				t.Fatalf("unexpected actions: deletes=%d timeouts=%d kicks=%d", s.deletes, s.timeouts, s.kicks)
 			}
 			if s.sends != 1 || s.noticeChannel != "staff" || s.notice == nil || len(s.notice.Files) != 1 || s.notice.Embeds[0].Image == nil {
-				t.Fatalf("expected one scam log notice with evidence, got sends=%d channel=%q notice=%+v", s.sends, s.noticeChannel, s.notice)
+				t.Fatalf("expected one NSFW log notice with evidence, got sends=%d channel=%q notice=%+v", s.sends, s.noticeChannel, s.notice)
 			}
 		})
 	}
@@ -213,7 +213,7 @@ func TestNSFWCensorsAboveThreshold(t *testing.T) {
 	}
 }
 
-func TestTextActionDoesNotPreventScamKick(t *testing.T) {
+func TestScamMatchDoesNotEscalateSpamDeletion(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if err := png.Encode(w, image.NewGray(image.Rect(0, 0, 2, 1))); err != nil {
 			t.Error(err)
@@ -222,8 +222,12 @@ func TestTextActionDoesNotPreventScamKick(t *testing.T) {
 	defer server.Close()
 	m := &Manager{
 		Scanner: fixtureScanner{}, cases: NewCaseStore(t.TempDir()),
-		GuildConfig: map[string]*Config{"2": {}}, SpamFilters: SpamFilterList,
+		GuildConfig: map[string]*Config{"2": {DeepSeekScam: true}}, SpamFilters: SpamFilterList,
 		messageHistory: make(map[string][]messageEntry),
+		checkScam: func(image.Image) (string, error) {
+			t.Error("unexpected external check for a message already blocked by text")
+			return "clear", nil
+		},
 	}
 	msg := coverageMessage(server.URL)
 	msg.Content = "https://example.click"
@@ -231,10 +235,10 @@ func TestTextActionDoesNotPreventScamKick(t *testing.T) {
 	m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: msg})
 	m.imageJobs.stop()
 	c, err := m.GetCase("2", "1")
-	if err != nil || c.Reason != ScamImageReason || c.Kick != Applied {
-		t.Fatalf("want scam kick after text rule, got %+v (err=%v)", c, err)
+	if err != nil || c.Reason != "Spam Filter" || c.Deletion != Applied || c.Kick != "" {
+		t.Fatalf("want only spam deletion, got %+v (err=%v)", c, err)
 	}
-	if s.kicks != 1 || s.deletes == 0 || s.timeouts != 0 {
+	if s.kicks != 0 || s.deletes != 1 || s.timeouts != 0 {
 		t.Fatalf("unexpected actions: deletes=%d timeouts=%d kicks=%d", s.deletes, s.timeouts, s.kicks)
 	}
 }

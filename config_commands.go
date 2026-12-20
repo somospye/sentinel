@@ -19,6 +19,7 @@ func configOptions() []*discordgo.ApplicationCommandOption {
 	return []*discordgo.ApplicationCommandOption{
 		{Name: "logs-sanctions", Description: "Canal para resultados de moderación", Type: discordgo.ApplicationCommandOptionChannel, ChannelTypes: []discordgo.ChannelType{discordgo.ChannelTypeGuildText}},
 		{Name: "logs-events", Description: "Canal para cambios de roles y canales", Type: discordgo.ApplicationCommandOptionChannel, ChannelTypes: []discordgo.ChannelType{discordgo.ChannelTypeGuildText}},
+		{Name: "deepseek-scam", Description: "Enviar imágenes con coincidencia local a DeepSeek para filtrar avisos de estafa (sin sanción)", Type: discordgo.ApplicationCommandOptionBoolean},
 		{Name: "nsfw-detection", Description: "Analizar y censurar contenido NSFW", Type: discordgo.ApplicationCommandOptionBoolean},
 		{Name: "gore", Description: "Revisar indicios claros de gore", Type: discordgo.ApplicationCommandOptionBoolean},
 		{Name: "violencia", Description: "Revisar indicios claros de violencia física", Type: discordgo.ApplicationCommandOptionBoolean},
@@ -41,7 +42,7 @@ func validateLogChannel(s *discordgo.Session, guild, id string) error {
 	return nil
 }
 
-func configPanel(c automod.Config, detector bool) (string, []discordgo.MessageComponent) {
+func configPanel(c automod.Config, detector, deepSeekConfigured bool) (string, []discordgo.MessageComponent) {
 	channel := func(id string) string {
 		if id == "" {
 			return "Falta configurar"
@@ -55,7 +56,14 @@ func configPanel(c automod.Config, detector bool) (string, []discordgo.MessageCo
 			nsfw = "Solicitado · Detector no disponible"
 		}
 	}
-	text := fmt.Sprintf("**Configuración de Sentinel**\nSanciones: %s\nEventos: %s\nNSFW: %s\nImagen scam: expulsión y borrado automáticos\nElige el canal de sanciones abajo. Para otros ajustes usa `/config ajustar`.", channel(c.LogChannelID), channel(c.EventsChannelID), nsfw)
+	deepSeek := "desactivado"
+	if c.DeepSeekScam {
+		deepSeek = "se envían imágenes coincidentes para filtrar avisos"
+		if !deepSeekConfigured {
+			deepSeek = "sin clave · solo revisión local"
+		}
+	}
+	text := fmt.Sprintf("**Configuración de Sentinel**\nSanciones: %s\nEventos: %s\nNSFW: %s\nImagen scam: solo revisión humana\nDeepSeek: %s\nElige el canal de sanciones abajo. Para otros ajustes usa `/config ajustar`.", channel(c.LogChannelID), channel(c.EventsChannelID), nsfw, deepSeek)
 	flag := func(on bool) string {
 		if on {
 			return "sí"
@@ -141,6 +149,8 @@ func handleConfig(s *discordgo.Session, i *discordgo.InteractionCreate, m *autom
 					c.LogChannelID = o.Value.(string)
 				case "logs-events":
 					c.EventsChannelID = o.Value.(string)
+				case "deepseek-scam":
+					c.DeepSeekScam = o.BoolValue()
 				case "nsfw-detection":
 					c.NSFWDetection = o.BoolValue()
 				case "gore":
@@ -162,6 +172,6 @@ func handleConfig(s *discordgo.Session, i *discordgo.InteractionCreate, m *autom
 			return
 		}
 	}
-	text, rows := configPanel(m.ConfigFor(guild), m.NSFW != nil)
+	text, rows := configPanel(m.ConfigFor(guild), m.NSFW != nil, m.DeepSeekConfigured())
 	finish(text, rows...)
 }

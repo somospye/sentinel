@@ -16,7 +16,7 @@ import (
 	"github.com/dlclark/regexp2"
 )
 
-const ScamImageReason = "Imagen Scam"
+const ScamImageReason = "Posible estafa · coincidencia visual"
 
 type BotSession interface {
 	GuildMemberDelete(guildID, userID string, options ...discordgo.RequestOption) error
@@ -29,6 +29,7 @@ type BotSession interface {
 }
 
 type Config struct {
+	DeepSeekScam       bool   `json:"deepseek_scam,omitempty"`
 	SemanticDetection  bool   `json:"semantic_detection,omitempty"`
 	GoreDetection      bool   `json:"gore_detection,omitempty"`
 	ViolenceDetection  bool   `json:"violence_detection,omitempty"`
@@ -40,6 +41,7 @@ type Config struct {
 }
 
 type Manager struct {
+	checkScam      func(image.Image) (string, error)
 	semantic       *semanticModel
 	campaigns      map[[32]byte]campaign
 	monitor        monitoring
@@ -69,6 +71,7 @@ type messageEntry struct {
 
 func NewManager(configPath string) *Manager {
 	m := &Manager{
+		checkScam:   deepSeekReviewer(os.Getenv("DEEPSEEK_API_KEY")),
 		cases:       NewCaseStore(filepath.Join(filepath.Dir(configPath), "cases")),
 		ScamFilters: GetScamFilterList(),
 		SpamFilters: SpamFilterList,

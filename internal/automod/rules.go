@@ -179,9 +179,7 @@ func (m *Manager) analyze(s BotSession, msg *discordgo.Message, edit, partial bo
 		m.TakeAction(s, msg, d.reason, d.timeout)
 	}
 	if hasImages {
-		// Wait for the image scan before applying a text action. A reference
-		// match must still kick and purge even if the message also tripped a
-		// text rule; resolve decides which single action applies.
+		// Resolve text and image signals together so there is only one action.
 		m.analyzeImages(s, msg, imagePolicy{cfg: cfg, risk: risk, textDecision: d, textFailure: failure})
 	} else if incomplete {
 		if !m.review(nil, msg, failure, true) {
