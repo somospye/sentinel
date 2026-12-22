@@ -42,7 +42,6 @@ const nsfwCensorThreshold = 0.7
 
 type scan struct {
 	scam, sexual, ambiguous bool
-	scamEvidence            []byte
 	sexualEvidence          []byte
 	graphic                 string
 	ocrRisk                 int
@@ -109,9 +108,6 @@ func (m *Manager) infer(guild string, img image.Image, cfg Config) scan {
 	} else {
 		r.scam = hit
 		r.complete["scam"] = true
-		if hit {
-			r.scamEvidence = cropEvidence(img, 0, 75)
-		}
 	}
 	if cfg.NSFWDetection {
 		if m.NSFW == nil {
@@ -187,6 +183,10 @@ func (m *Manager) analyzeImages(s BotSession, msg *discordgo.Message, policy ima
 	}
 	// Never keep the original message, attachment payload or text in the journal.
 	meta := &discordgo.Message{GuildID: msg.GuildID, ID: msg.ID, ChannelID: msg.ChannelID, Author: &discordgo.User{ID: msg.Author.ID}}
+	if msg.EditedTimestamp != nil {
+		edited := *msg.EditedTimestamp
+		meta.EditedTimestamp = &edited
+	}
 	m.beginImages(meta.GuildID, cfg, len(urls))
 	path, err := m.beginJournal(meta, len(urls))
 	if err != nil {
@@ -234,7 +234,7 @@ func (m *Manager) analyzeImages(s BotSession, msg *discordgo.Message, policy ima
 func (m *Manager) resolve(s BotSession, msg *discordgo.Message, policy imagePolicy, results []scan) bool {
 	cfg := policy.cfg
 	var scam, sexual, ambiguous bool
-	var scamEvidence, sexualEvidence []byte
+	var sexualEvidence []byte
 	var failure, graphic string
 	var ocr int
 	for _, r := range results {
@@ -242,9 +242,6 @@ func (m *Manager) resolve(s BotSession, msg *discordgo.Message, policy imagePoli
 		scam = scam || r.scam
 		sexual = sexual || r.sexual
 		ambiguous = ambiguous || r.ambiguous
-		if len(scamEvidence) == 0 && len(r.scamEvidence) > 0 {
-			scamEvidence = r.scamEvidence
-		}
 		if len(sexualEvidence) == 0 && len(r.sexualEvidence) > 0 {
 			sexualEvidence = r.sexualEvidence
 		}
@@ -259,22 +256,20 @@ func (m *Manager) resolve(s BotSession, msg *discordgo.Message, policy imagePoli
 	if failure != "" {
 		m.alert(s, msg, failure)
 	}
-	// A reference match is confirmed evidence even if another optional
-	// detector failed. Scam and NSFW always take their direct action first.
-	if scam {
-		return m.HandleScam(s, msg, ScamImageReason, scamEvidence)
-	}
 	if sexual {
 		return !m.TakeAction(s, msg, "Contenido NSFW", 7*24*time.Hour, sexualEvidence).storeFailed
 	}
 	if policy.textDecision.reason != "" {
 		return !m.TakeAction(s, msg, policy.textDecision.reason, policy.textDecision.timeout).storeFailed
 	}
+	if scam {
+		return m.queueReview(s, msg, ScamImageReason, reviewOptions{reference: true})
+	}
 	if failure != "" {
-		return m.review(nil, msg, "ERROR · análisis incompleto: "+failure, true)
+		return m.queueReview(s, msg, "ERROR · análisis incompleto: "+failure, reviewOptions{manual: true, silent: true})
 	}
 	if policy.textFailure != "" {
-		return m.review(nil, msg, policy.textFailure, true)
+		return m.queueReview(s, msg, policy.textFailure, reviewOptions{manual: true, silent: true})
 	}
 	if graphic != "" {
 		return m.review(s, msg, graphic+" · revisión visual", true)

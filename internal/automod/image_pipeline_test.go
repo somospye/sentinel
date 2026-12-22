@@ -97,7 +97,7 @@ func TestMissingNSFWModelWarnsWithoutDisablingTextModeration(t *testing.T) {
 	}
 }
 
-func TestScamMatchTakesPrecedenceOverNSFW(t *testing.T) {
+func TestScamMatchPreservesNSFWAction(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		width := 1
 		if r.URL.Path == "/scam" {
@@ -120,14 +120,14 @@ func TestScamMatchTakesPrecedenceOverNSFW(t *testing.T) {
 			m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: msg})
 			m.imageJobs.stop()
 			c, err := m.GetCase(msg.GuildID, msg.ID)
-			if err != nil || c.Kick != Applied || c.Status != "closed" || c.Reason != ScamImageReason {
-				t.Fatalf("want an immediate closed scam case with kick, got %+v (err=%v)", c, err)
+			if err != nil || c.Status != "closed" || c.Reason != "Contenido NSFW" || c.Timeout != Applied {
+				t.Fatalf("want NSFW action, got %+v (err=%v)", c, err)
 			}
-			if s.kicks != 1 || s.timeouts != 0 || s.deletes == 0 {
+			if s.kicks != 0 || s.timeouts != 1 || s.deletes != 1 {
 				t.Fatalf("unexpected actions: deletes=%d timeouts=%d kicks=%d", s.deletes, s.timeouts, s.kicks)
 			}
 			if s.sends != 1 || s.noticeChannel != "staff" || s.notice == nil || len(s.notice.Files) != 1 || s.notice.Embeds[0].Image == nil {
-				t.Fatalf("expected one scam log notice with evidence, got sends=%d channel=%q notice=%+v", s.sends, s.noticeChannel, s.notice)
+				t.Fatalf("expected one NSFW log notice with evidence, got sends=%d channel=%q notice=%+v", s.sends, s.noticeChannel, s.notice)
 			}
 		})
 	}
@@ -213,7 +213,7 @@ func TestNSFWCensorsAboveThreshold(t *testing.T) {
 	}
 }
 
-func TestTextActionDoesNotPreventScamKick(t *testing.T) {
+func TestScamMatchPreservesTextAction(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if err := png.Encode(w, image.NewGray(image.Rect(0, 0, 2, 1))); err != nil {
 			t.Error(err)
@@ -231,10 +231,10 @@ func TestTextActionDoesNotPreventScamKick(t *testing.T) {
 	m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: msg})
 	m.imageJobs.stop()
 	c, err := m.GetCase("2", "1")
-	if err != nil || c.Reason != ScamImageReason || c.Kick != Applied {
-		t.Fatalf("want scam kick after text rule, got %+v (err=%v)", c, err)
+	if err != nil || c.Reason != "Spam Filter" || c.Deletion != Applied {
+		t.Fatalf("want spam link deletion, got %+v (err=%v)", c, err)
 	}
-	if s.kicks != 1 || s.deletes == 0 || s.timeouts != 0 {
+	if s.kicks != 0 || s.deletes != 1 || s.timeouts != 0 {
 		t.Fatalf("unexpected actions: deletes=%d timeouts=%d kicks=%d", s.deletes, s.timeouts, s.kicks)
 	}
 }
