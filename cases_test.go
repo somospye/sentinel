@@ -23,8 +23,7 @@ func reviewManager(t *testing.T) (*automod.Manager, string) {
 	return m, path
 }
 
-// seedPendingCase prepares a legacy or manually created pending case. Scam
-// reference matches now act immediately; this keeps the case UI covered.
+// seedPendingCase prepares a pending case, including legacy cases with a confirmation button.
 func seedPendingCase(t *testing.T, configPath, guild string, c automod.Case) {
 	t.Helper()
 	dir := filepath.Join(filepath.Dir(configPath), "cases")

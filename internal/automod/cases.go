@@ -30,6 +30,11 @@ type Case struct {
 	CreatedAt time.Time       `json:"created_at"`
 	UpdatedAt time.Time       `json:"updated_at"`
 	Reviewer  string          `json:"reviewer,omitempty"`
+
+	EditedAt       time.Time `json:"edited_at,omitzero"`
+	ReferenceMatch bool      `json:"reference_match,omitempty"`
+	AlertChannelID string    `json:"alert_channel_id,omitempty"`
+	AlertID        string    `json:"alert_id,omitempty"`
 }
 type CaseStore struct {
 	dir string
@@ -150,13 +155,36 @@ func (c Case) deletionFailed() bool {
 }
 
 func (cs *CaseStore) create(c Case) error {
-	return cs.transact(c.GuildID, func(all map[string]Case) (bool, error) {
+	_, err := cs.open(nil, c)
+	return err
+}
+
+// A new case needs a notice. An edit to an open reference case reuses its alert.
+func (cs *CaseStore) open(s BotSession, c Case) (opened time.Time, err error) {
+	var previous Case
+	err = cs.transact(c.GuildID, func(all map[string]Case) (bool, error) {
 		if !validID(c.ID) || !validID(c.UserID) {
 			return false, errors.New("invalid case ID or user ID")
 		}
 		if old, ok := all[c.ID]; ok {
 			if old.UserID != c.UserID || old.ChannelID != c.ChannelID {
 				return false, errors.New("identidad de caso incoherente")
+			}
+			if old.ReferenceMatch || c.ReferenceMatch {
+				// Scans can finish out of order. No edit timestamp means the original post.
+				if c.EditedAt.Before(old.EditedAt) || (old.ReferenceMatch && c.EditedAt.Equal(old.EditedAt)) {
+					return false, errDuplicateCase
+				}
+			}
+			if old.ReferenceMatch && old.Status == "pending" {
+				if c.ReferenceMatch {
+					old.EditedAt, old.UpdatedAt = c.EditedAt, time.Now().UTC()
+					all[c.ID] = old
+					return true, nil
+				}
+				if old.ID == c.ID && old.GuildID == c.GuildID {
+					previous = old
+				}
 			}
 			// A still-visible message can need a new review, not another sanction.
 			if old.deletionFailed() {
@@ -165,10 +193,14 @@ func (cs *CaseStore) create(c Case) error {
 				}
 				old.Status, old.Reason, old.UpdatedAt = "pending", c.Reason, time.Now().UTC()
 				old.ReviewOnly, old.Reviewer = true, ""
+				old.ReferenceMatch, old.EditedAt = c.ReferenceMatch, c.EditedAt
+				old.AlertChannelID, old.AlertID = "", ""
+				opened = old.CreatedAt
 				all[c.ID] = old
 				return true, nil
 			}
-			if !old.ReviewOnly || (old.Status != "pending" && old.Status != "discarded") {
+			reopen := old.Status == "discarded" || (old.ReferenceMatch && old.Status == "closed")
+			if !old.ReviewOnly || (old.Status != "pending" && !reopen) {
 				return false, errDuplicateCase
 			}
 			if c.Status == "pending" {
@@ -179,11 +211,16 @@ func (cs *CaseStore) create(c Case) error {
 				}
 			}
 		}
-		c.CreatedAt = time.Now().UTC()
-		c.UpdatedAt = c.CreatedAt
+		opened = time.Now().UTC()
+		c.CreatedAt, c.UpdatedAt = opened, opened
 		all[c.ID] = c
 		return true, nil
 	})
+	// Only a committed replacement owns the old alert. Never call Discord under the lock.
+	if err == nil && previous.AlertID != "" && !previous.RemoveAlert(s) {
+		fmt.Printf("No se pudo retirar la alerta anterior del caso %s\n", c.ID)
+	}
+	return opened, err
 }
 
 // Do not hand pointers into the cached snapshot to callers.
@@ -243,7 +280,7 @@ func (cs *CaseStore) List(guild, user string, pending bool) ([]Case, error) {
 func (cs *CaseStore) transition(guild, id, from, to, reviewer string, result ActionResult) error {
 	return cs.transact(guild, func(all map[string]Case) (bool, error) {
 		c, ok := all[id]
-		if !ok || c.Status != from || (to == "executing" && c.ReviewOnly) {
+		if !ok || c.Status != from || c.ReferenceMatch || (to == "executing" && c.ReviewOnly) {
 			return false, errors.New("case unavailable or already handled")
 		}
 		c.Status = to
@@ -259,9 +296,19 @@ func (cs *CaseStore) transition(guild, id, from, to, reviewer string, result Act
 	})
 }
 
+func messageCase(msg *discordgo.Message, reason, status string) Case {
+	c := Case{ID: msg.ID, ChannelID: msg.ChannelID, GuildID: msg.GuildID, UserID: msg.Author.ID, Reason: reason, Status: status}
+	if msg.EditedTimestamp != nil {
+		c.EditedAt = msg.EditedTimestamp.UTC()
+	}
+	return c
+}
+
 // Claim before Discord: after a crash we cannot infer whether the remote call ran.
 func (m *Manager) startAction(s BotSession, msg *discordgo.Message, reason string) error {
-	err := m.cases.create(Case{ID: msg.ID, ChannelID: msg.ChannelID, GuildID: msg.GuildID, UserID: msg.Author.ID, Reason: reason, Status: "executing", Result: "Acción en curso; comprobar en Discord si se interrumpe"})
+	c := messageCase(msg, reason, "executing")
+	c.Result = "Acción en curso; comprobar en Discord si se interrumpe"
+	_, err := m.cases.open(s, c)
 	if err != nil && !errors.Is(err, errDuplicateCase) {
 		fmt.Printf("Acción no iniciada: %v\n", err)
 		m.alert(s, msg, "no se pudo abrir el caso; no se aplicaron sanciones")
@@ -269,15 +316,13 @@ func (m *Manager) startAction(s BotSession, msg *discordgo.Message, reason strin
 	return err
 }
 
-// A reference match is an immediate kick and cleanup. It is not subject to
-// the review or legacy-image policies used by the uncertain detectors.
-func (m *Manager) HandleScam(s BotSession, msg *discordgo.Message, reason string, evidence ...[]byte) bool {
-	if msg == nil || msg.Author == nil {
-		return false
-	}
-	return !m.KickAndPurge(s, msg, reason, evidence...).storeFailed
-}
+type reviewOptions struct{ manual, reference, silent bool }
+
 func (m *Manager) review(s BotSession, msg *discordgo.Message, reason string, manual bool) bool {
+	return m.queueReview(s, msg, reason, reviewOptions{manual: manual})
+}
+
+func (m *Manager) queueReview(s BotSession, msg *discordgo.Message, reason string, opts reviewOptions) bool {
 	if m.cases == nil {
 		return false
 	}
@@ -285,33 +330,129 @@ func (m *Manager) review(s BotSession, msg *discordgo.Message, reason string, ma
 		fmt.Println("Revisión no disponible: caso no guardado")
 		return false
 	}
-	err := m.cases.create(Case{ReviewOnly: manual, ID: msg.ID, ChannelID: msg.ChannelID, GuildID: msg.GuildID, UserID: msg.Author.ID, Reason: reason, Result: "No se aplicó ninguna sanción. Comprueba el mensaje original; si falta evidencia, deja el caso pendiente o descártalo.", Status: "pending"})
+	c := messageCase(msg, reason, "pending")
+	c.ReviewOnly = opts.manual || opts.reference
+	c.ReferenceMatch = opts.reference
+	c.Result = "No se aplicó ninguna sanción. Comprueba el mensaje original; si falta evidencia, deja el caso pendiente o descártalo."
+	if c.ReferenceMatch {
+		c.Result = "Sin sanción. Comprueba si el mensaje promueve la estafa o advierte de ella."
+	}
+	opened, err := m.cases.open(s, c)
 	if err != nil {
 		if errors.Is(err, errDuplicateCase) {
 			return true
 		}
 		fmt.Printf("Error guardando caso: %v\n", err)
-		if s != nil {
+		if s != nil && !opts.silent {
 			m.alert(s, msg, "no se pudo guardar la revisión")
 		}
 		return false
 	}
-	if s != nil {
-		if channel := m.GetLogChannel(msg.GuildID); channel != "" {
-			_, err = s.ChannelMessageSendComplex(channel, &discordgo.MessageSend{Content: fmt.Sprintf("Caso pendiente: `%s` · usuario `%s`", msg.ID, msg.Author.ID), Components: []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.Button{Label: "Ver caso", Style: discordgo.PrimaryButton, CustomID: "case:view:" + msg.ID}}}}})
-			if err != nil {
-				fmt.Printf("Error notificando caso: %v\n", err)
-			}
-		}
+	channel := m.GetLogChannel(c.GuildID)
+	if s == nil || opts.silent || channel == "" || opened.IsZero() {
+		return true
+	}
+	text := fmt.Sprintf("Caso pendiente: `%s` · usuario `%s`", c.ID, c.UserID)
+	if c.ReferenceMatch {
+		text = fmt.Sprintf("**Posible estafa** · Caso `%s`\n%s Revisa el mensaje original.", c.ID, c.Reason)
+	}
+	view := discordgo.Button{Label: "Ver caso", Style: discordgo.PrimaryButton, CustomID: "case:view:" + c.ID}
+	alert, err := s.ChannelMessageSendComplex(channel, &discordgo.MessageSend{
+		Content: text, Components: []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{view}}},
+	})
+	if err == nil && c.ReferenceMatch {
+		err = m.cases.recordAlert(s, c, opened, channel, alert)
+	}
+	if err != nil {
+		fmt.Printf("Error notificando caso %s: %v\n", c.ID, err)
 	}
 	return true
 }
+
+func (cs *CaseStore) recordAlert(s BotSession, c Case, opened time.Time, channel string, alert *discordgo.Message) error {
+	if alert == nil || !validID(alert.ID) || alert.ID == c.ID || !validID(channel) || alert.ChannelID != channel ||
+		(alert.GuildID != "" && alert.GuildID != c.GuildID) || (alert.Author != nil && !alert.Author.Bot) {
+		return errors.New("Discord no devolvió una alerta válida")
+	}
+	var stale bool
+	err := cs.transact(c.GuildID, func(all map[string]Case) (bool, error) {
+		current := all[c.ID]
+		if !current.ReferenceMatch || current.Status != "pending" || !current.CreatedAt.Equal(opened) {
+			stale = true
+			return false, nil
+		}
+		current.AlertChannelID, current.AlertID = channel, alert.ID
+		all[c.ID] = current
+		return true, nil
+	})
+	if err == nil && stale {
+		// The case was closed or replaced while Discord was sending the alert.
+		c.AlertChannelID, c.AlertID = channel, alert.ID
+		if !c.RemoveAlert(s) {
+			return errors.New("no se pudo retirar el aviso anterior")
+		}
+	}
+	return err
+}
+
+// The bot can also delete other people's messages. Verify the author and case first.
+func (c Case) RemoveAlert(s BotSession) bool {
+	reader, ok := s.(interface {
+		ChannelMessage(string, string, ...discordgo.RequestOption) (*discordgo.Message, error)
+		User(string, ...discordgo.RequestOption) (*discordgo.User, error)
+	})
+	if !ok || !c.ReferenceMatch || !validID(c.AlertChannelID) || !validID(c.AlertID) || c.AlertID == c.ID {
+		return false
+	}
+	msg, err := reader.ChannelMessage(c.AlertChannelID, c.AlertID)
+	if err != nil || msg == nil || msg.ID != c.AlertID || msg.ChannelID != c.AlertChannelID || (msg.GuildID != "" && msg.GuildID != c.GuildID) {
+		return false
+	}
+	bot, err := reader.User("@me")
+	if err != nil || bot == nil || bot.ID == "" || msg.Author == nil || msg.Author.ID != bot.ID || len(msg.Components) != 1 {
+		return false
+	}
+	row, ok := msg.Components[0].(*discordgo.ActionsRow)
+	if !ok || len(row.Components) != 1 {
+		return false
+	}
+	button, ok := row.Components[0].(*discordgo.Button)
+	if !ok || button.CustomID != "case:view:"+c.ID {
+		return false
+	}
+	return s.ChannelMessageDelete(c.AlertChannelID, c.AlertID) == nil
+}
+
 func (m *Manager) GetCase(guild, id string) (Case, error) { return m.cases.Get(guild, id) }
 func (m *Manager) ListCases(guild, user string, pending bool) ([]Case, error) {
 	return m.cases.List(guild, user, pending)
 }
 func (m *Manager) DiscardCase(guild, id, reviewer string) error {
 	return m.cases.transition(guild, id, "pending", "discarded", reviewer, ActionResult{Summary: "Descartado"})
+}
+
+func (c Case) Revision() string { return c.EditedAt.UTC().Format(time.RFC3339Nano) }
+
+// Return the alert for this revision only after the close has been saved.
+func (m *Manager) CloseReferenceCase(guild, id, reviewer, revision string) (Case, error) {
+	var closed Case
+	err := m.cases.transact(guild, func(all map[string]Case) (bool, error) {
+		c := all[id]
+		if c.ID != id || c.GuildID != guild || !c.ReferenceMatch || !c.ReviewOnly || c.Status != "pending" || c.Revision() != revision {
+			return false, errors.New("el caso cambió o ya se cerró")
+		}
+		c.Status, c.Reviewer, c.UpdatedAt = "closed", reviewer, time.Now().UTC()
+		if !c.deletionFailed() {
+			c.Result = "Cerrado sin sanción."
+		}
+		all[id] = c
+		closed = c
+		return true, nil
+	})
+	if err != nil {
+		return Case{}, err
+	}
+	return closed.copy(), nil
 }
 
 // ConfirmCase must only be called after fresh permission and hierarchy checks.

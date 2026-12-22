@@ -16,7 +16,7 @@ import (
 	"github.com/dlclark/regexp2"
 )
 
-const ScamImageReason = "Imagen Scam"
+const ScamImageReason = "La imagen se parece a otra marcada como estafa."
 
 type BotSession interface {
 	GuildMemberDelete(guildID, userID string, options ...discordgo.RequestOption) error

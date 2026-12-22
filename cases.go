@@ -173,9 +173,29 @@ func handleCases(s *discordgo.Session, i *discordgo.InteractionCreate, m *automo
 		showCasePage(s, i, m, action, user, page)
 		return
 	}
+	if action == "close" {
+		id, revision, _ := strings.Cut(id, ":")
+		closed, err := m.CloseReferenceCase(i.GuildID, id, actor, revision)
+		switch {
+		case err != nil:
+			log.Printf("Cerrar caso %s: %v", id, err)
+			caseReply(s, i, "No se pudo cerrar. Vuelve a abrir el caso para ver su estado actual.", nil)
+		case closed.AlertID == "":
+			caseReply(s, i, "Caso cerrado sin sanción. No hay una alerta registrada.", nil)
+		case !closed.RemoveAlert(s):
+			caseReply(s, i, "Caso cerrado sin sanción. No pude retirar la alerta. Si aún aparece, puedes quitarla.", nil)
+		default:
+			caseReply(s, i, "Caso cerrado sin sanción. Se retiró la alerta.", nil)
+		}
+		return
+	}
 	c, err := m.GetCase(i.GuildID, id)
 	if err != nil {
 		caseReply(s, i, "Caso no disponible.", nil)
+		return
+	}
+	if c.ReferenceMatch && (action == "discard" || action == "confirm") {
+		caseReply(s, i, "Este botón ya no está disponible. Vuelve a abrir el caso.", nil)
 		return
 	}
 	switch action {
@@ -258,7 +278,9 @@ func showCase(s *discordgo.Session, i *discordgo.InteractionCreate, c automod.Ca
 			components = append(components, discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.Button{Label: "Consultar mensaje original", Style: discordgo.LinkButton, URL: fmt.Sprintf("https://discord.com/channels/%s/%s/%s", c.GuildID, c.ChannelID, c.ID)}}})
 		}
 		buttons := []discordgo.MessageComponent{discordgo.Button{Label: "Descartar", Style: discordgo.SecondaryButton, CustomID: "case:discard:" + c.ID}}
-		if !c.ReviewOnly {
+		if c.ReferenceMatch {
+			buttons[0] = discordgo.Button{Label: "Cerrar sin sancionar", Style: discordgo.SecondaryButton, CustomID: "case:close:" + c.ID + ":" + c.Revision()}
+		} else if !c.ReviewOnly {
 			buttons = append(buttons, discordgo.Button{Label: "Expulsar sin borrar mensajes", Style: discordgo.DangerButton, CustomID: "case:confirm:" + c.ID})
 		}
 		components = append(components, discordgo.ActionsRow{Components: buttons})

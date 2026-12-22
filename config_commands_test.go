@@ -262,7 +262,7 @@ func TestConfigAdjustPersistsDetectionOnlyAfterSave(t *testing.T) {
 func TestConfigPanelExplainsNextStepAndUnavailableDetector(t *testing.T) {
 	cfg := automod.Config{NSFWDetection: true}
 	text, rows := configPanel(cfg, false)
-	if len(rows) != 1 || !strings.Contains(text, "Falta configurar") || !strings.Contains(text, "Detector no disponible") || !strings.Contains(text, "expulsión y borrado automáticos") {
+	if len(rows) != 1 || !strings.Contains(text, "Falta configurar") || !strings.Contains(text, "Detector no disponible") || !strings.Contains(text, "revisión sin sanción automática") {
 		t.Fatal(text)
 	}
 	cfg.LogChannelID = "123"

@@ -55,7 +55,7 @@ func configPanel(c automod.Config, detector bool) (string, []discordgo.MessageCo
 			nsfw = "Solicitado · Detector no disponible"
 		}
 	}
-	text := fmt.Sprintf("**Configuración de Sentinel**\nSanciones: %s\nEventos: %s\nNSFW: %s\nImagen scam: expulsión y borrado automáticos\nElige el canal de sanciones abajo. Para otros ajustes usa `/config ajustar`.", channel(c.LogChannelID), channel(c.EventsChannelID), nsfw)
+	text := fmt.Sprintf("**Configuración de Sentinel**\nSanciones: %s\nEventos: %s\nNSFW: %s\nImágenes de posibles estafas: revisión sin sanción automática\nElige el canal de sanciones abajo. Para otros ajustes usa `/config ajustar`.", channel(c.LogChannelID), channel(c.EventsChannelID), nsfw)
 	flag := func(on bool) string {
 		if on {
 			return "sí"
