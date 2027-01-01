@@ -55,14 +55,14 @@ func configPanel(c automod.Config, detector bool) (string, []discordgo.MessageCo
 			nsfw = "Solicitado · Detector no disponible"
 		}
 	}
-	text := fmt.Sprintf("**Configuración de Sentinel**\nSanciones: %s\nEventos: %s\nNSFW: %s\nImagen scam: expulsión y borrado automáticos\nElige el canal de sanciones abajo. Para otros ajustes usa `/config ajustar`.", channel(c.LogChannelID), channel(c.EventsChannelID), nsfw)
+	text := fmt.Sprintf("**Configuración de Sentinel**\nSanciones: %s\nEventos: %s\nNSFW: %s\nImagen scam: expulsión y borrado automáticos", channel(c.LogChannelID), channel(c.EventsChannelID), nsfw)
 	flag := func(on bool) string {
 		if on {
 			return "sí"
 		}
 		return "no"
 	}
-	text += fmt.Sprintf("\nGore: %s · Violencia: %s · Sensible: %s · OCR: %s · Semántica: %s\nDisponibilidad y cobertura: `/moderacion estado`.", flag(c.GoreDetection), flag(c.ViolenceDetection), flag(c.SensitiveDetection), flag(c.OCRDetection), flag(c.SemanticDetection))
+	text += fmt.Sprintf("\nGore: %s · Violencia: %s · Sensible: %s · OCR: %s · Semántica: %s\n-# Elige abajo el canal de sanciones. Otros ajustes: `/config ajustar` · Cobertura: `/moderacion estado`", flag(c.GoreDetection), flag(c.ViolenceDetection), flag(c.SensitiveDetection), flag(c.OCRDetection), flag(c.SemanticDetection))
 	rows := []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{MenuType: discordgo.ChannelSelectMenu, CustomID: "cfg:channel", Placeholder: "Elegir canal de sanciones", ChannelTypes: []discordgo.ChannelType{discordgo.ChannelTypeGuildText}, MaxValues: 1}}}}
 	if c.LogChannelID != "" {
 		rows = append(rows, configButton("Probar envío", "cfg:test:"+c.LogChannelID))
@@ -103,7 +103,7 @@ func handleConfig(s *discordgo.Session, i *discordgo.InteractionCreate, m *autom
 				finish(err.Error())
 				return
 			}
-			if _, err := s.ChannelMessageSend(cfg.LogChannelID, "Prueba de Sentinel: este es el canal de sanciones. No se aplicó ninguna acción."); err != nil {
+			if _, err := s.ChannelMessageSendComplex(cfg.LogChannelID, automod.Card{Color: automod.ColorInfo, Icon: "success", Title: "Prueba de Sentinel", Body: "Los avisos de sanciones llegarán a este canal.", Small: "No se aplicó ninguna acción."}.Message()); err != nil {
 				finish("Discord rechazó el envío. Revisa los permisos del canal.")
 				return
 			}

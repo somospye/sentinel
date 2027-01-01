@@ -85,6 +85,14 @@ func main() {
 				handleCases(s, i, manager)
 				return
 			}
+			if strings.HasPrefix(i.MessageComponentData().CustomID, "scam:") {
+				decideScam(s, i, manager)
+				return
+			}
+			if strings.HasPrefix(i.MessageComponentData().CustomID, "stats:") {
+				changeStatsPeriod(s, i, manager)
+				return
+			}
 			if strings.HasPrefix(i.MessageComponentData().CustomID, "cfg:") {
 				handleConfig(s, i, manager, ownerID)
 			}
@@ -112,12 +120,7 @@ func main() {
 		if r == nil {
 			return
 		}
-		manager.LogEventWithTargetAudit(s, r.GuildID, discordgo.AuditLogActionRoleDelete, r.RoleID, &discordgo.MessageEmbed{
-			Title:       "🗑️ Rol Eliminado",
-			Description: fmt.Sprintf("ID: %s", r.RoleID),
-			Color:       0xe74c3c,
-			Timestamp:   time.Now().Format(time.RFC3339),
-		})
+		manager.LogEventWithTargetAudit(s, r.GuildID, discordgo.AuditLogActionRoleDelete, r.RoleID, automod.Card{Color: automod.ColorDanger, Icon: "mod", Title: "Rol eliminado", Small: "ID `" + r.RoleID + "`"})
 	})
 
 	dg.AddHandler(func(s *discordgo.Session, r *discordgo.GuildRoleUpdate) {
@@ -125,11 +128,11 @@ func main() {
 			return
 		}
 		entry := manager.FindAuditEntry(s, r.GuildID, discordgo.AuditLogActionRoleUpdate, r.Role.ID, time.Now())
-		changeDetail := fmt.Sprintf("Nombre: %s\nID: %s", r.Role.Name, r.Role.ID)
-		executor := "No confirmado"
+		changeDetail := "<@&" + r.Role.ID + ">"
+		executor := "Responsable no confirmado"
 
 		if entry != nil {
-			executor = fmt.Sprintf("<@%s> (entrada de auditoría cercana; no confirmado)", entry.UserID)
+			executor = fmt.Sprintf("Responsable probable: <@%s>, por la auditoría", entry.UserID)
 
 			var changes []string
 			for _, change := range entry.Changes {
@@ -139,70 +142,55 @@ func main() {
 				key := string(*change.Key)
 				switch key {
 				case "name":
-					changes = append(changes, fmt.Sprintf("📝 **Nombre:** `%v` ➔ `%v`", change.OldValue, change.NewValue))
+					changes = append(changes, fmt.Sprintf("**Nombre:** `%v` → `%v`", change.OldValue, change.NewValue))
 				case "color":
-					changes = append(changes, fmt.Sprintf("🎨 **Color:** `#%06X` ➔ `#%06X`", forceInt64(change.OldValue), forceInt64(change.NewValue)))
+					changes = append(changes, fmt.Sprintf("**Color:** `#%06X` → `#%06X`", forceInt64(change.OldValue), forceInt64(change.NewValue)))
 				case "permissions":
 					oldPerm := forceInt64(change.OldValue)
 					newPerm := forceInt64(change.NewValue)
 					added, removed := diffPermissions(oldPerm, newPerm)
 					if len(added) > 0 {
-						changes = append(changes, "✅ **Permisos añadidos:** "+strings.Join(added, ", "))
+						changes = append(changes, "**Permisos añadidos:** "+strings.Join(added, ", "))
 					}
 					if len(removed) > 0 {
-						changes = append(changes, "❌ **Permisos quitados:** "+strings.Join(removed, ", "))
+						changes = append(changes, "**Permisos quitados:** "+strings.Join(removed, ", "))
 					}
 				case "hoist":
 					status := "No"
 					if value, ok := change.NewValue.(bool); ok && value {
-						status = "Si"
+						status = "Sí"
 					}
-					changes = append(changes, fmt.Sprintf("📁 **Mostrar por separado:** `%v`", status))
+					changes = append(changes, fmt.Sprintf("**Mostrar por separado:** `%v`", status))
 				case "mentionable":
 					status := "No"
 					if value, ok := change.NewValue.(bool); ok && value {
-						status = "Si"
+						status = "Sí"
 					}
-					changes = append(changes, fmt.Sprintf("📢 **Mencionable:** `%v`", status))
+					changes = append(changes, fmt.Sprintf("**Mencionable:** `%v`", status))
 				default:
 					fmt.Printf("DEBUG: Role change key ignored: %s\n", key)
 				}
 			}
 			if len(changes) > 0 {
-				changeDetail = strings.Join(changes, "\n") + "\n" + fmt.Sprintf("ID: %s", r.Role.ID)
+				changeDetail += "\n" + strings.Join(changes, "\n")
 			}
 		}
 
-		manager.LogEvent(s, r.GuildID, &discordgo.MessageEmbed{
-			Title:       "✏️ Rol Actualizado",
-			Description: fmt.Sprintf("Responsable: %s\n%s", executor, changeDetail),
-			Color:       0xf1c40f,
-			Timestamp:   time.Now().Format(time.RFC3339),
-		})
+		manager.LogEvent(s, r.GuildID, automod.Card{Color: automod.ColorInfo, Icon: "mod", Title: "Rol actualizado", Body: changeDetail, Small: executor + " · ID `" + r.Role.ID + "`"})
 	})
 
 	dg.AddHandler(func(s *discordgo.Session, c *discordgo.ChannelCreate) {
 		if c == nil || c.Channel == nil {
 			return
 		}
-		manager.LogEventWithTargetAudit(s, c.GuildID, discordgo.AuditLogActionChannelCreate, c.ID, &discordgo.MessageEmbed{
-			Title:       "🆕 Canal Creado",
-			Description: fmt.Sprintf("Nombre: <#%s>\nTipo: %v", c.ID, c.Type),
-			Color:       0x3498db,
-			Timestamp:   time.Now().Format(time.RFC3339),
-		})
+		manager.LogEventWithTargetAudit(s, c.GuildID, discordgo.AuditLogActionChannelCreate, c.ID, automod.Card{Color: automod.ColorSuccess, Icon: "channel", Title: "Canal creado", Body: "<#" + c.ID + "> · " + channelKind(c.Type), Small: "ID `" + c.ID + "`"})
 	})
 
 	dg.AddHandler(func(s *discordgo.Session, c *discordgo.ChannelDelete) {
 		if c == nil || c.Channel == nil {
 			return
 		}
-		manager.LogEventWithTargetAudit(s, c.GuildID, discordgo.AuditLogActionChannelDelete, c.ID, &discordgo.MessageEmbed{
-			Title:       "🗑️ Canal Eliminado",
-			Description: fmt.Sprintf("Nombre: %s\nID: %s", c.Name, c.ID),
-			Color:       0xe67e22,
-			Timestamp:   time.Now().Format(time.RFC3339),
-		})
+		manager.LogEventWithTargetAudit(s, c.GuildID, discordgo.AuditLogActionChannelDelete, c.ID, automod.Card{Color: automod.ColorDanger, Icon: "channel", Title: "Canal eliminado", Body: "`" + c.Name + "` · " + channelKind(c.Type), Small: "ID `" + c.ID + "`"})
 	})
 
 	dg.AddHandler(func(s *discordgo.Session, c *discordgo.ChannelUpdate) {
@@ -210,11 +198,11 @@ func main() {
 			return
 		}
 		entry := manager.FindAuditEntry(s, c.GuildID, discordgo.AuditLogActionChannelUpdate, c.ID, time.Now())
-		changeDetail := fmt.Sprintf("Nombre: <#%s>\nID: %s\nTipo: %v", c.ID, c.ID, c.Type)
-		executor := "No confirmado"
+		changeDetail := "<#" + c.ID + "> · " + channelKind(c.Type)
+		executor := "Responsable no confirmado"
 
 		if entry != nil {
-			executor = fmt.Sprintf("<@%s> (entrada de auditoría cercana; no confirmado)", entry.UserID)
+			executor = fmt.Sprintf("Responsable probable: <@%s>, por la auditoría", entry.UserID)
 
 			var changes []string
 			for _, change := range entry.Changes {
@@ -224,28 +212,23 @@ func main() {
 				key := string(*change.Key)
 				switch key {
 				case "name":
-					changes = append(changes, fmt.Sprintf("📝 **Nombre:** `%v` ➔ `%v`", change.OldValue, change.NewValue))
+					changes = append(changes, fmt.Sprintf("**Nombre:** `%v` → `%v`", change.OldValue, change.NewValue))
 				case "topic":
-					changes = append(changes, "📌 **Tema/Topic:** Ha sido modificado.")
+					changes = append(changes, "**Tema:** modificado")
 				case "parent_id":
-					changes = append(changes, "📂 **Categoría:** El canal ha sido movido.")
+					changes = append(changes, "**Categoría:** cambiada")
 				case "bitrate":
 					oldB := forceInt64(change.OldValue) / 1000
 					newB := forceInt64(change.NewValue) / 1000
-					changes = append(changes, fmt.Sprintf("🔊 **Bitrate:** `%dkbps` ➔ `%dkbps`", oldB, newB))
+					changes = append(changes, fmt.Sprintf("**Bitrate:** `%d kbps` → `%d kbps`", oldB, newB))
 				}
 			}
 			if len(changes) > 0 {
-				changeDetail = strings.Join(changes, "\n") + "\n" + fmt.Sprintf("ID: %s", c.ID)
+				changeDetail += "\n" + strings.Join(changes, "\n")
 			}
 		}
 
-		manager.LogEvent(s, c.GuildID, &discordgo.MessageEmbed{
-			Title:       "✏️ Canal/Categoría Actualizado",
-			Description: fmt.Sprintf("Responsable: %s\n%s", executor, changeDetail),
-			Color:       0xf39c12,
-			Timestamp:   time.Now().Format(time.RFC3339),
-		})
+		manager.LogEvent(s, c.GuildID, automod.Card{Color: automod.ColorInfo, Icon: "channel", Title: "Canal actualizado", Body: changeDetail, Small: executor + " · ID `" + c.ID + "`"})
 	})
 
 	dg.Identify.Intents = discordgo.IntentsGuildMessages | discordgo.IntentsMessageContent | discordgo.IntentsGuilds
@@ -254,6 +237,13 @@ func main() {
 	if err != nil {
 		log.Fatalf("Error abriendo la conexión: %v", err)
 	}
+
+	// The first start uploads about 60 icons: moderation does not wait for them.
+	go func(app string) {
+		if err := automod.SyncEmojis(dg, app, automod.EmojiDir); err != nil {
+			log.Printf("Iconos propios no disponibles; se usan emojis normales: %v", err)
+		}
+	}(dg.State.User.ID)
 
 	commands := applicationCommands()
 
@@ -328,12 +318,27 @@ func logRoleCreate(s *discordgo.Session, r *discordgo.GuildRoleCreate, manager *
 	if r == nil || r.GuildRole == nil || r.Role == nil {
 		return
 	}
-	manager.LogEventWithTargetAudit(s, r.GuildID, discordgo.AuditLogActionRoleCreate, r.Role.ID, &discordgo.MessageEmbed{
-		Title:       "🆕 Rol Creado",
-		Description: fmt.Sprintf("Nombre: %s\nID: %s", r.Role.Name, r.Role.ID),
-		Color:       0x2ecc71,
-		Timestamp:   time.Now().Format(time.RFC3339),
-	})
+	manager.LogEventWithTargetAudit(s, r.GuildID, discordgo.AuditLogActionRoleCreate, r.Role.ID, automod.Card{Color: automod.ColorSuccess, Icon: "mod", Title: "Rol creado", Body: "<@&" + r.Role.ID + "> · `" + r.Role.Name + "`", Small: "ID `" + r.Role.ID + "`"})
+}
+
+func channelKind(t discordgo.ChannelType) string {
+	switch t {
+	case discordgo.ChannelTypeGuildText:
+		return "texto"
+	case discordgo.ChannelTypeGuildVoice:
+		return "voz"
+	case discordgo.ChannelTypeGuildCategory:
+		return "categoría"
+	case discordgo.ChannelTypeGuildNews:
+		return "anuncios"
+	case discordgo.ChannelTypeGuildStageVoice:
+		return "escenario"
+	case discordgo.ChannelTypeGuildForum:
+		return "foro"
+	case discordgo.ChannelTypeGuildMedia:
+		return "multimedia"
+	}
+	return fmt.Sprintf("tipo %d", t)
 }
 
 func diffPermissions(oldPerm, newPerm int64) (added, removed []string) {

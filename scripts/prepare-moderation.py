@@ -17,6 +17,8 @@ from tokenizers import Tokenizer
 
 CLIP = "Xenova/clip-vit-base-patch32/resolve/6b7c523703ae26e39be4b03774966f8571c7f523/"
 VIT = "onnx-community/vit-base-nsfw-detector-ONNX/resolve/4476830a1258e8ae7e9e2899d0df97da9152ec0c/"
+# Meta's SSCD copy detector exported to ONNX without changes (MIT).
+SSCD = "chadloder/sscd-onnx/resolve/9dbf06ea45677a87eec0222520fefa6c146872df/"
 ROOT = Path("models")
 
 
@@ -133,6 +135,11 @@ def main():
         "vit_nsfw.onnx",
     )
     fetch(
+        SSCD + "sscd_disc_mixup_fp32.onnx",
+        "c3c0732a3113bf29858902431e3fdbf054687e3c6ad621954775797dfc9d656a",
+        "sscd.onnx",
+    )
+    fetch(
         CLIP + "onnx/vision_model_quantized.onnx",
         "583fd1110a514667812fee7d684952aaf82a99b959760c8d7dca7e0ab9839299",
         "clip_safety.onnx",
@@ -162,7 +169,7 @@ def main():
     tmp.write_text(json.dumps(vectors, allow_nan=False), encoding="utf-8")
     tmp.replace(output)
     print(
-        "Verified ViT + CLIP; prepared",
+        "Verified ViT + SSCD + CLIP; prepared",
         sum(map(len, vectors.values())),
         "text prototypes",
     )

@@ -86,7 +86,16 @@ func (m *Manager) alert(s BotSession, msg *discordgo.Message, why string) {
 	detail := fmt.Sprintf("Aviso de moderación: %s (mensaje %s, canal %s)", why, msg.ID, msg.ChannelID)
 	fmt.Println(detail)
 	if channel := m.GetLogChannel(msg.GuildID); s != nil && channel != "" {
-		if _, err := s.ChannelMessageSendComplex(channel, &discordgo.MessageSend{Content: detail}); err != nil {
+		card := Card{
+			Color: ColorWarning, Icon: "warn", Title: "Aviso de moderación", Body: capitalized(why),
+			Small:   fmt.Sprintf("<#%s> · mensaje `%s`", msg.ChannelID, msg.ID),
+			Buttons: []discordgo.MessageComponent{JumpButton(msg.GuildID, msg.ChannelID, msg.ID)},
+		}
+		if cause, ok := strings.CutPrefix(why, imageUnseen); ok {
+			card.Title, card.Body = "No pude ver una imagen", "Motivo: "+cause+". Por esto no hay sanción: ábrela y decide."
+			card.Small += "\nSi es una estafa, guárdala con `/add-scam`. El caso queda en `/casos pendientes`."
+		}
+		if _, err := s.ChannelMessageSendComplex(channel, card.Message()); err != nil {
 			fmt.Printf("Error enviando aviso de moderación: %v\n", err)
 		}
 	}
@@ -101,6 +110,10 @@ func (m *Manager) ModerationStatus(guild string) string {
 		scanner.mu.RLock()
 		ready["scam"] = scanner.referenceErr == nil && scanner.guildErrors[guild] == nil
 		scanner.mu.RUnlock()
+	}
+	copies := "no disponible"
+	if scanner, ok := m.Scanner.(*CLIPScanner); ok && scanner != nil && scanner.copies != nil {
+		copies = "listo"
 	}
 	var out strings.Builder
 	m.monitor.update(guild, func(c *coverage) {
@@ -121,7 +134,10 @@ func (m *Manager) ModerationStatus(guild string) string {
 			fmt.Fprintf(&out, "%s: %s · %s\n", name, state, ratio)
 		}
 	})
-	fmt.Fprintf(&out, "Dominios de riesgo locales: %d\n", len(m.reputation))
+	fmt.Fprintf(&out, "Copias recortadas o con marco: %s\n", copies)
+	m.mu.RLock()
+	fmt.Fprintf(&out, "Dominios de riesgo locales: %d · enlaces de estafa de este servidor: %d\n", len(m.reputation), len(m.scamLinks[guild]))
+	m.mu.RUnlock()
 	if fp, fn, err := m.feedbackCounts(guild); err == nil {
 		fmt.Fprintf(&out, "Reportes del equipo (90 días): %d falsos positivos · %d falsos negativos", fp, fn)
 	} else {

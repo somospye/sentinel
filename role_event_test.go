@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -11,6 +12,27 @@ import (
 	"github.com/bwmarrin/discordgo"
 	"sentinel/internal/automod"
 )
+
+// sentCard returns the text of a notice made of one Components V2 container.
+func sentCard(t *testing.T, body io.Reader) string {
+	t.Helper()
+	var msg struct {
+		Content    string                 `json:"content"`
+		Flags      discordgo.MessageFlags `json:"flags"`
+		Components []struct {
+			Components []struct {
+				Content string `json:"content"`
+			} `json:"components"`
+		} `json:"components"`
+	}
+	if err := json.NewDecoder(body).Decode(&msg); err != nil {
+		t.Fatal(err)
+	}
+	if msg.Content != "" || msg.Flags&discordgo.MessageFlagsIsComponentsV2 == 0 || len(msg.Components) != 1 || len(msg.Components[0].Components) == 0 {
+		t.Fatalf("not a card: %+v", msg)
+	}
+	return msg.Components[0].Components[0].Content
+}
 
 func TestRoleCreatePublishesEventWhenAuditForbidden(t *testing.T) {
 	m := &automod.Manager{GuildConfig: map[string]*automod.Config{"100": {EventsChannelID: "200", LogChannelID: "300"}}}
@@ -31,16 +53,9 @@ func TestRoleCreatePublishesEventWhenAuditForbidden(t *testing.T) {
 			w.WriteString(`{"code":50013,"message":"Missing Permissions"}`)
 		case "POST /channels/200/messages":
 			notices++
-			var msg discordgo.MessageSend
-			if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
-				t.Fatal(err)
-			}
-			const want = "Responsable no confirmado\nNombre: Moderación\nID: 400"
-			if lookups != 1 || msg.Content != "" || len(msg.Embeds) != 1 {
-				t.Fatalf("unexpected role notice: lookups=%d content=%q embeds=%d", lookups, msg.Content, len(msg.Embeds))
-			}
-			if embed := msg.Embeds[0]; embed.Title != "🆕 Rol Creado" || embed.Description != want {
-				t.Fatalf("unexpected role notice: %q, %q", embed.Title, embed.Description)
+			const want = "**🛡️ Rol creado**\n<@&400> · `Moderación`\n-# Responsable no confirmado · ID `400`"
+			if got := sentCard(t, r.Body); lookups != 1 || got != want {
+				t.Fatalf("unexpected role notice: lookups=%d text=%q", lookups, got)
 			}
 			w.WriteString(`{}`)
 		default:

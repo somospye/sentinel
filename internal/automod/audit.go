@@ -41,12 +41,12 @@ func (m *Manager) FindAuditEntry(s *discordgo.Session, guildID string, action di
 	return MatchAuditEntry(log.AuditLogEntries, action, target, at)
 }
 
-func (m *Manager) LogEventWithTargetAudit(s *discordgo.Session, guildID string, action discordgo.AuditLogAction, target string, embed *discordgo.MessageEmbed) {
+func (m *Manager) LogEventWithTargetAudit(s *discordgo.Session, guildID string, action discordgo.AuditLogAction, target string, card Card) {
 	entry := m.FindAuditEntry(s, guildID, action, target, time.Now())
 	attribution := "Responsable no confirmado"
 	if entry != nil {
 		attribution = fmt.Sprintf("Responsable: <@%s>", entry.UserID)
 	}
-	embed.Description = attribution + "\n" + embed.Description
-	m.LogEvent(s, guildID, embed)
+	card.Small = attribution + " · " + card.Small
+	m.LogEvent(s, guildID, card)
 }

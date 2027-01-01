@@ -29,7 +29,7 @@ func TestAnalyzeMessageAtImageCapacityNotifiesWithoutSanction(t *testing.T) {
 	}
 	s := &actionSession{}
 	m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: msg})
-	if s.sends != 1 || s.noticeChannel != "staff" || s.notice == nil || !strings.Contains(s.notice.Content, "Aviso de moderación: capacidad agotada") {
+	if s.sends != 1 || s.noticeChannel != "staff" || !strings.Contains(noticeText(s.notice), "Capacidad agotada") {
 		t.Errorf("expected one capacity notice in staff, got sends=%d channel=%q notice=%+v", s.sends, s.noticeChannel, s.notice)
 	}
 	if s.deletes != 0 || s.timeouts != 0 || s.kicks != 0 {
@@ -83,7 +83,7 @@ func TestMissingNSFWModelWarnsWithoutDisablingTextModeration(t *testing.T) {
 		Attachments: []*discordgo.MessageAttachment{{ContentType: "image/png", URL: server.URL}},
 	}})
 	m.imageJobs.active.Wait()
-	if s.sends != 1 || s.noticeChannel != "staff" || s.notice == nil || !strings.Contains(s.notice.Content, "Aviso de moderación: modelo NSFW no disponible") {
+	if s.sends != 1 || s.noticeChannel != "staff" || !strings.Contains(noticeText(s.notice), "Modelo NSFW no disponible") {
 		t.Fatalf("expected one missing-model notice in staff, got sends=%d channel=%q notice=%+v", s.sends, s.noticeChannel, s.notice)
 	}
 	if s.deletes != 0 || s.timeouts != 0 || s.kicks != 0 {
@@ -126,7 +126,7 @@ func TestScamMatchTakesPrecedenceOverNSFW(t *testing.T) {
 			if s.kicks != 1 || s.timeouts != 0 || s.deletes == 0 {
 				t.Fatalf("unexpected actions: deletes=%d timeouts=%d kicks=%d", s.deletes, s.timeouts, s.kicks)
 			}
-			if s.sends != 1 || s.noticeChannel != "staff" || s.notice == nil || len(s.notice.Files) != 1 || s.notice.Embeds[0].Image == nil {
+			if s.sends != 1 || s.noticeChannel != "staff" || s.notice == nil || len(s.notice.Files) != 1 || len(noticeImages(s.notice)) != 1 {
 				t.Fatalf("expected one scam log notice with evidence, got sends=%d channel=%q notice=%+v", s.sends, s.noticeChannel, s.notice)
 			}
 		})
@@ -160,11 +160,11 @@ func TestNSFWCensorsAndLogsEvenForLegacySingleImage(t *testing.T) {
 	if s.deletes != 1 || s.timeouts != 1 || s.kicks != 0 {
 		t.Fatalf("unexpected actions: deletes=%d timeouts=%d kicks=%d", s.deletes, s.timeouts, s.kicks)
 	}
-	if s.sends != 1 || s.noticeChannel != "staff" || s.notice == nil || len(s.notice.Embeds) != 1 || !strings.Contains(s.notice.Embeds[0].Description, "Contenido NSFW") {
+	if s.sends != 1 || s.noticeChannel != "staff" || !strings.Contains(noticeText(s.notice), "Contenido NSFW") {
 		t.Fatalf("expected a NSFW log notice, got sends=%d channel=%q notice=%+v", s.sends, s.noticeChannel, s.notice)
 	}
-	if len(s.notice.Files) != 1 || s.notice.Files[0].Name != "evidence.jpg" || s.notice.Embeds[0].Image == nil {
-		t.Fatalf("expected pixelated NSFW evidence in the log, got files=%d", len(s.notice.Files))
+	if images := noticeImages(s.notice); len(s.notice.Files) != 1 || s.notice.Files[0].Name != "evidence.jpg" || len(images) != 1 || !images[0].Spoiler {
+		t.Fatalf("expected blurred NSFW evidence behind a spoiler, got files=%d", len(s.notice.Files))
 	}
 }
 

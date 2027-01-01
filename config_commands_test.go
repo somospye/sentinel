@@ -135,12 +135,8 @@ func TestHandleConfigSendsTestMessageOnlyAfterConfirmation(t *testing.T) {
 			case "GET /channels/20":
 				w.WriteString(`{"id":"20","guild_id":"100","type":0}`)
 			case "POST /channels/20/messages":
-				var message discordgo.Message
-				if err := json.NewDecoder(r.Body).Decode(&message); err != nil {
-					t.Fatal(err)
-				}
-				if !strings.Contains(message.Content, "Prueba de Sentinel") {
-					t.Fatalf("not a test message: %q", message.Content)
+				if text := sentCard(t, r.Body); !strings.Contains(text, "Prueba de Sentinel") {
+					t.Fatalf("not a test message: %q", text)
 				}
 				posts++
 				w.WriteString(`{"id":"30","channel_id":"20"}`)

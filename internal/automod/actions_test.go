@@ -63,7 +63,7 @@ func TestTakeActionReportsRejectedTimeout(t *testing.T) {
 	if s.deletedID != msg.ID || s.timeoutUserID != msg.Author.ID {
 		t.Fatalf("mensaje borrado: %q; usuario para aislamiento: %q", s.deletedID, s.timeoutUserID)
 	}
-	if s.noticeChannel != "mod-log" || s.notice == nil || len(s.notice.Embeds) != 1 {
+	if s.noticeChannel != "mod-log" || noticeText(s.notice) == "" {
 		t.Fatal("se esperaba un aviso en el canal de moderación")
 	}
 	c, err := NewCaseStore(dir).Get(msg.GuildID, msg.ID)
@@ -74,7 +74,7 @@ func TestTakeActionReportsRejectedTimeout(t *testing.T) {
 		t.Fatalf("reopened case: deletion=%q timeout=%q until=%v", c.Deletion, c.Timeout, c.TimeoutUntil)
 	}
 	const want = "Mensaje eliminado · Aislamiento no aplicado"
-	if got := s.notice.Embeds[0].Description; !strings.Contains(got, want) {
+	if got := noticeText(s.notice); !strings.Contains(got, want) {
 		t.Errorf("aviso: %q; debe incluir %q", got, want)
 	}
 }
@@ -96,7 +96,7 @@ func TestActionPartialAndNotificationFailure(t *testing.T) {
 	if s.deletes != 1 || s.timeouts != 1 || s.sends != 1 {
 		t.Fatalf("retries: %+v", s)
 	}
-	if strings.Contains(s.notice.Embeds[0].Description, "sensitive") || len(s.notice.Files) != 0 {
+	if strings.Contains(noticeText(s.notice), "sensitive") || len(s.notice.Files) != 0 {
 		t.Fatal("notice contains sensitive evidence")
 	}
 }
@@ -228,7 +228,7 @@ func TestKickAndPurgeCountsOnlyConfirmedDeletes(t *testing.T) {
 	if !slices.Equal(s.individual, []string{"10", "11", "12"}) {
 		t.Fatalf("individual deletes=%v", s.individual)
 	}
-	if s.sends != 1 || s.noticeChannel != "staff" || s.notice == nil || len(s.notice.Embeds) != 1 {
+	if s.sends != 1 || s.noticeChannel != "staff" || noticeText(s.notice) == "" {
 		t.Fatal("expected one staff notice")
 	}
 	c, err := NewCaseStore(dir).Get(msg.GuildID, msg.ID)
@@ -245,7 +245,7 @@ func TestKickAndPurgeCountsOnlyConfirmedDeletes(t *testing.T) {
 	if c.Purge == nil || *c.Purge != wantPurge {
 		t.Fatalf("reopened purge = %+v, want %+v", c.Purge, wantPurge)
 	}
-	for source, text := range map[string]string{"staff notice": s.notice.Embeds[0].Description, "saved case": c.Result} {
+	for source, text := range map[string]string{"staff notice": noticeText(s.notice), "saved case": c.Result} {
 		const want = "Purga incompleta. Canales de texto examinados: 1; sin comprobar: 1. Mensajes examinados: 3 (hasta 100 por canal); del miembro: 2. Borrados confirmados: 1; sin confirmar: 1."
 		if !strings.Contains(text, want) {
 			t.Errorf("%s: %q", source, text)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -30,6 +31,11 @@ type Case struct {
 	CreatedAt time.Time       `json:"created_at"`
 	UpdatedAt time.Time       `json:"updated_at"`
 	Reviewer  string          `json:"reviewer,omitempty"`
+	// Only for campaigns: links not listed as a scam yet, without the message
+	// around them, and what staff answered about it.
+	Links   []string `json:"links,omitempty"`
+	Removed int      `json:"removed,omitempty"` // messages deleted in all channels
+	Verdict string   `json:"verdict,omitempty"`
 }
 type CaseStore struct {
 	dir string
@@ -196,6 +202,7 @@ func (c Case) copy() Case {
 		t := *c.TimeoutUntil
 		c.TimeoutUntil = &t
 	}
+	c.Links = slices.Clone(c.Links)
 	return c
 }
 
@@ -253,9 +260,31 @@ func (cs *CaseStore) transition(guild, id, from, to, reviewer string, result Act
 			c.MessageActions = result.MessageActions
 			c.Kick = result.Kick
 		}
+		c.Removed = max(c.Removed, result.Removed)
+		if len(result.Links) > 0 {
+			c.Links = result.Links
+		}
 		c.UpdatedAt = time.Now().UTC()
 		all[id] = c
 		return true, nil
+	})
+}
+
+// absorb closes the open reviews of messages that were removed with another case.
+func (cs *CaseStore) absorb(guild, into string, ids []string) error {
+	return cs.transact(guild, func(all map[string]Case) (bool, error) {
+		changed := false
+		for _, id := range ids {
+			c, ok := all[id]
+			if !ok || c.Status != "pending" {
+				continue
+			}
+			c.Status, c.UpdatedAt = "closed", time.Now().UTC()
+			c.Result = "Incluido en el caso `" + into + "`."
+			all[id] = c
+			changed = true
+		}
+		return changed, nil
 	})
 }
 
@@ -298,7 +327,12 @@ func (m *Manager) review(s BotSession, msg *discordgo.Message, reason string, ma
 	}
 	if s != nil {
 		if channel := m.GetLogChannel(msg.GuildID); channel != "" {
-			_, err = s.ChannelMessageSendComplex(channel, &discordgo.MessageSend{Content: fmt.Sprintf("Caso pendiente: `%s` · usuario `%s`", msg.ID, msg.Author.ID), Components: []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.Button{Label: "Ver caso", Style: discordgo.PrimaryButton, CustomID: "case:view:" + msg.ID}}}}})
+			card := Card{
+				Color: ColorReview, Icon: "report", Title: "Caso pendiente", Body: "<@" + msg.Author.ID + "> · " + reason,
+				Small:   fmt.Sprintf("Sin sanción · caso `%s` · miembro `%s`", msg.ID, msg.Author.ID),
+				Buttons: []discordgo.MessageComponent{caseButton(msg.ID, discordgo.PrimaryButton), JumpButton(msg.GuildID, msg.ChannelID, msg.ID)},
+			}
+			_, err = s.ChannelMessageSendComplex(channel, card.Message())
 			if err != nil {
 				fmt.Printf("Error notificando caso: %v\n", err)
 			}

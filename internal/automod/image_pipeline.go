@@ -62,6 +62,11 @@ func (m *Manager) AddScamReference(guild, url string) (string, error) {
 		return "", fmt.Errorf("capacidad agotada o cierre")
 	}
 	defer m.imageJobs.done()
+	return m.addReference(guild, url)
+}
+
+// addReference must run in an image slot.
+func (m *Manager) addReference(guild, url string) (string, error) {
 	scanner, ok := m.Scanner.(*CLIPScanner)
 	if !ok || scanner == nil {
 		return "", fmt.Errorf("modelo no disponible")
@@ -70,7 +75,7 @@ func (m *Manager) AddScamReference(guild, url string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	emb, err := scanner.session.Run(img)
+	ref, err := scanner.reference("", img)
 	if err != nil {
 		return "", err
 	}
@@ -115,8 +120,9 @@ func (m *Manager) AddScamReference(guild, url string) (string, error) {
 		return "", err
 	}
 	name = final
+	ref.Name = filepath.Base(name)
 	scanner.mu.Lock()
-	scanner.guildImages[guild] = append(scanner.guildImages[guild], ScamImage{Name: filepath.Base(name), Embedding: emb})
+	scanner.guildImages[guild] = append(scanner.guildImages[guild], ref)
 	scanner.mu.Unlock()
 	m.cache.invalidate()
 	committed = true
@@ -164,7 +170,7 @@ func (m *Manager) LoadGuildReferences() {
 				scanner.mu.Unlock()
 				continue
 			}
-			emb, err := scanner.session.Run(img)
+			ref, err := scanner.reference(entry.Name(), img)
 			if err != nil {
 				fmt.Printf("Error procesando referencia: %v\n", err)
 				scanner.mu.Lock()
@@ -173,7 +179,7 @@ func (m *Manager) LoadGuildReferences() {
 				continue
 			}
 			scanner.mu.Lock()
-			scanner.guildImages[guild.Name()] = append(scanner.guildImages[guild.Name()], ScamImage{Name: entry.Name(), Embedding: emb})
+			scanner.guildImages[guild.Name()] = append(scanner.guildImages[guild.Name()], ref)
 			scanner.mu.Unlock()
 		}
 	}

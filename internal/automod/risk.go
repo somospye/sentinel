@@ -2,8 +2,8 @@ package automod
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"log"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -29,8 +29,6 @@ func normalizedText(s string) string {
 	}, norm.NFKD.String(s))
 	return strings.Join(strings.Fields(s), " ")
 }
-
-var links = regexp.MustCompile(`(?i)\b(?:https?://|www\.)[^\s<>"\x60]+`)
 
 func domain(name string) string {
 	host, err := idna.Lookup.ToASCII(strings.TrimSuffix(name, "."))
@@ -65,25 +63,46 @@ func (m *Manager) loadReputation() {
 	}
 	m.reputation = feed
 }
-func (m *Manager) linkRisk(text string) int {
-	score := 0
-	for _, raw := range links.FindAllString(norm.NFKC.String(text), -1) {
-		if !strings.Contains(raw, "://") {
-			raw = "https://" + raw
+
+// loadScamLinks reads the links that each server saved as a scam.
+func (m *Manager) loadScamLinks() {
+	files, err := filepath.Glob(m.scamLinksPath("*"))
+	if err != nil {
+		log.Printf("Enlaces de estafa no disponibles: %v", err)
+		return
+	}
+	m.scamLinks, m.scamLinkErrors = map[string]map[string]bool{}, map[string]error{}
+	for _, file := range files {
+		guild := filepath.Base(filepath.Dir(file))
+		var list []string
+		data, err := os.ReadFile(file)
+		if err == nil {
+			err = json.Unmarshal(data, &list)
 		}
-		u, err := url.Parse(strings.TrimRight(raw, ".,;!)]}"))
 		if err != nil {
+			log.Printf("Enlaces de estafa ilegibles en el servidor %s: %v", guild, err)
+			m.scamLinkErrors[guild] = err
 			continue
 		}
+		known := map[string]bool{}
+		for _, entry := range list {
+			if entry != "" {
+				known[entry] = true
+			}
+		}
+		m.scamLinks[guild] = known
+	}
+}
+
+func (m *Manager) linkRisk(text string) int {
+	score := 0
+	for _, u := range parseLinks(text) {
 		score = max(score, 1)
 		if u.User != nil {
 			score = max(score, 3)
 		}
-		for host := domain(u.Hostname()); host != ""; {
-			if m.reputation[host] {
-				return reviewThreshold
-			}
-			_, host, _ = strings.Cut(host, ".")
+		if within(domain(u.Hostname()), m.reputation) {
+			return reviewThreshold
 		}
 	}
 	return score

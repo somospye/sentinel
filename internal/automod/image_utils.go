@@ -2,6 +2,7 @@ package automod
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"image"
 	"image/gif"
@@ -18,51 +19,53 @@ import (
 )
 
 func resizeImage(img image.Image, width, height int) image.Image {
+	return resizeZone(img, img.Bounds(), width, height)
+}
+
+func resizeZone(img image.Image, zone image.Rectangle, width, height int) image.Image {
 	dst := image.NewRGBA(image.Rect(0, 0, width, height))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), img, img.Bounds(), draw.Over, nil)
+	draw.CatmullRom.Scale(dst, dst.Bounds(), img, zone, draw.Over, nil)
 	return dst
 }
 
-func centerCrop(img image.Image) image.Image {
-	bounds := img.Bounds()
-	w, h := bounds.Dx(), bounds.Dy()
-	cropSize := int(float64(min(w, h)) * 0.65)
-	if cropSize < 100 {
-		cropSize = min(w, h)
+// fitSize keeps the proportions and never enlarges.
+func fitSize(b image.Rectangle, side int) (width, height int) {
+	longest := max(b.Dx(), b.Dy())
+	if longest <= side {
+		return b.Dx(), b.Dy()
 	}
-	startX := bounds.Min.X + (w-cropSize)/2
-	startY := bounds.Min.Y + (h-cropSize)/2
-	cropped := image.NewRGBA(image.Rect(0, 0, cropSize, cropSize))
-	draw.Draw(cropped, cropped.Bounds(), img, image.Point{X: startX, Y: startY}, draw.Src)
-	return cropped
+	return max(1, b.Dx()*side/longest), max(1, b.Dy()*side/longest)
 }
 
-func pixelate(img image.Image, blockSize int) image.Image {
-	if blockSize < 1 {
-		blockSize = 1
+func shrinkImage(img image.Image, side int) image.Image {
+	width, height := fitSize(img.Bounds(), side)
+	if width == img.Bounds().Dx() && height == img.Bounds().Dy() {
+		return img
 	}
-	bounds := img.Bounds()
-	smallW := max(1, bounds.Dx()/blockSize)
-	smallH := max(1, bounds.Dy()/blockSize)
-	small := image.NewRGBA(image.Rect(0, 0, smallW, smallH))
-	draw.NearestNeighbor.Scale(small, small.Bounds(), img, bounds, draw.Over, nil)
-	dst := image.NewRGBA(bounds)
-	draw.NearestNeighbor.Scale(dst, bounds, small, small.Bounds(), draw.Over, nil)
-	return dst
+	return resizeImage(img, width, height)
 }
 
-// cropEvidence produces a compact JPEG for the staff log. A positive block
-// size pixelates it first; the unscaled original is never re-uploaded.
-func cropEvidence(img image.Image, blockSize, quality int) []byte {
-	if img == nil {
-		return nil
-	}
-	evidence := centerCrop(img)
-	if blockSize > 0 {
-		evidence = pixelate(evidence, blockSize)
-	}
+const (
+	evidenceSide = 1280 // enough to read the text of a screenshot
+	blurSide     = 640
+	blurSamples  = 48 // detail left along the longest side of a hidden picture
+)
+
+// evidenceImage is the complete picture, so staff can read and judge it.
+func evidenceImage(img image.Image) []byte {
+	return encodeEvidence(shrinkImage(img, evidenceSide), 88)
+}
+
+// blurredEvidence shows the whole frame without detail. The original is never
+// uploaded again.
+func blurredEvidence(img image.Image) []byte {
+	width, height := fitSize(img.Bounds(), blurSide)
+	return encodeEvidence(resizeImage(shrinkImage(img, blurSamples), width, height), 85)
+}
+
+func encodeEvidence(img image.Image, quality int) []byte {
 	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, evidence, &jpeg.Options{Quality: quality}); err != nil {
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
 		return nil
 	}
 	return buf.Bytes()
@@ -89,21 +92,50 @@ func loadImage(path string) (image.Image, error) {
 
 var DownloadImage = defaultDownloadImage
 
-const maxImageBytes = 8 << 20
-const maxImagePixels = 12_000_000
+// Discord accepts 10 MB from any account, and phones take 12.5 megapixel photos:
+// a lower limit would leave common pictures unseen.
+const maxImageBytes = 10 << 20
+const maxImagePixels = 12_600_000
+
+// Causes that staff can understand; anything else may carry the file URL.
+var (
+	errImageBytes    = errors.New("pesa más de 10 MB")
+	errImagePixels   = errors.New("supera los 12 megapíxeles")
+	errImageAnimated = errors.New("es una animación")
+)
+
+type imageStatusError int
+
+func (e imageStatusError) Error() string { return fmt.Sprintf("Discord respondió %d", int(e)) }
+
+const imageUnseen = "imagen sin analizar: "
+
+func imageFailure(err error) string {
+	cause := "no se pudo descargar o está dañada"
+	var status imageStatusError
+	switch {
+	case errors.Is(err, errImageBytes), errors.Is(err, errImagePixels), errors.Is(err, errImageAnimated):
+		cause = err.Error()
+	case errors.Is(err, image.ErrFormat):
+		cause = "formato no compatible"
+	case errors.As(err, &status):
+		cause = status.Error()
+	}
+	return imageUnseen + cause
+}
 
 var imageHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
 func decodeBoundedImage(data []byte) (image.Image, error) {
 	if len(data) > maxImageBytes {
-		return nil, fmt.Errorf("imagen demasiado grande")
+		return nil, errImageBytes
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 || max(cfg.Width, cfg.Height) > 16384 || int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
-		return nil, fmt.Errorf("dimensiones de imagen inválidas o demasiado grandes")
+		return nil, errImagePixels
 	}
 	// Do not allocate an unbounded sequence of frames or certify the first
 	// frame as the whole attachment. GIF Decode stops at the first frame.
@@ -120,7 +152,7 @@ func decodeBoundedImage(data []byte) (image.Image, error) {
 	if (format == "gif" && (r.Len() != 1 || data[len(data)-1] != 0x3b)) ||
 		(format == "png" && bytes.Contains(data, []byte("acTL"))) ||
 		(format == "webp" && bytes.Contains(data, []byte("ANIM"))) {
-		return nil, fmt.Errorf("animación requiere revisión")
+		return nil, errImageAnimated
 	}
 	return img, nil
 }
@@ -135,7 +167,7 @@ func defaultDownloadImage(url string) (image.Image, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Falla descargando imagen: %s", resp.Status)
+		return nil, imageStatusError(resp.StatusCode)
 	}
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxImageBytes+1))
