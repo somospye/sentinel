@@ -7,6 +7,9 @@ import (
 
 var moderationCommand = &discordgo.ApplicationCommand{Name: "moderacion", Description: "Cobertura y calidad de la moderación", Options: []*discordgo.ApplicationCommandOption{
 	{Type: discordgo.ApplicationCommandOptionSubCommand, Name: "estado", Description: "Ver disponibilidad, cobertura y reportes"},
+	{Type: discordgo.ApplicationCommandOptionSubCommand, Name: "estadisticas", Description: "Gráficas de estafas frenadas, sanciones y revisiones", Options: []*discordgo.ApplicationCommandOption{
+		{Type: discordgo.ApplicationCommandOptionInteger, Name: "periodo", Description: "Días que se cuentan (30 si no eliges)", Choices: []*discordgo.ApplicationCommandOptionChoice{{Name: "7 días", Value: 7}, {Name: "30 días", Value: 30}, {Name: "90 días", Value: 90}}},
+	}},
 	{Type: discordgo.ApplicationCommandOptionSubCommand, Name: "reportar", Description: "Registrar o corregir la evaluación de un mensaje, sin sancionar", Options: []*discordgo.ApplicationCommandOption{
 		{Type: discordgo.ApplicationCommandOptionString, Name: "mensaje", Description: "ID del mensaje", Required: true},
 		{Type: discordgo.ApplicationCommandOptionString, Name: "tipo", Description: "Evaluación del equipo", Required: true, Choices: []*discordgo.ApplicationCommandOptionChoice{{Name: "Falso positivo", Value: "fp"}, {Name: "Falso negativo", Value: "fn"}}},

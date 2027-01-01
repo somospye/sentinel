@@ -1,10 +1,10 @@
 package automod
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,6 +32,8 @@ type ActionResult struct {
 	Kick    OperationStatus
 	Summary string
 	Purge   *PurgeResult
+	Links   []string // not registered as a scam yet
+	Removed int      // messages of a campaign
 }
 
 type PurgeResult struct {
@@ -44,9 +46,17 @@ type PurgeResult struct {
 	DeletesUnconfirmed     int  `json:"deletes_unconfirmed"`
 }
 
-// actionNotice keeps message content out of the embed. Optional evidence is
-// an already cropped (and, for NSFW, pixelated) JPEG for the staff channel.
-func (m *Manager) actionNotice(s BotSession, msg *discordgo.Message, reason string, result *ActionResult, evidence []byte) {
+// evidence is what a notice shows besides the result. Pictures are reduced
+// JPEGs, blurred if they are NSFW; spoiler hides them until staff open them.
+type evidence struct {
+	images  [][]byte
+	spoiler bool
+	notes   []string
+	unsaved bool // not in the scam list: staff can add it from the notice
+}
+
+// actionNotice keeps the message text out of the card.
+func (m *Manager) actionNotice(s BotSession, msg *discordgo.Message, reason string, result *ActionResult, shown evidence) {
 	err := m.cases.transition(msg.GuildID, msg.ID, "executing", "closed", "", *result)
 	if err != nil {
 		result.storeFailed = true
@@ -57,32 +67,48 @@ func (m *Manager) actionNotice(s BotSession, msg *discordgo.Message, reason stri
 	if channel == "" {
 		return
 	}
-	embed := &discordgo.MessageEmbed{
-		Title: "🚨 Automod", Description: fmt.Sprintf("%s · **%s**\nMiembro: `%s`", result.Summary, reason, msg.Author.ID),
-		Color: 0xff0000, Timestamp: time.Now().Format(time.RFC3339), Footer: &discordgo.MessageEmbedFooter{Text: "Sentinel Automod"},
+	detail, small := result.Summary, slices.Clone(shown.notes)
+	if result.Purge != nil {
+		detail = strings.Replace(detail, " · "+result.Purge.Summary(), "", 1)
+		small = append(small, result.Purge.notice())
 	}
-	data := &discordgo.MessageSend{Embeds: []*discordgo.MessageEmbed{embed}}
-	if len(evidence) > 0 {
-		embed.Image = &discordgo.MessageEmbedImage{URL: "attachment://evidence.jpg"}
-		data.Files = []*discordgo.File{{Name: "evidence.jpg", ContentType: "image/jpeg", Reader: bytes.NewReader(evidence)}}
+	small = append(small, "Miembro `"+msg.Author.ID+"`")
+	card := Card{Color: ColorDanger, Icon: result.icon(), Title: reason, Body: "<@" + msg.Author.ID + "> · " + detail, Small: strings.Join(small, "\n"), Images: shown.images, Spoiler: shown.spoiler}
+	if reason == ScamImageReason {
+		card.Icon = "scam"
 	}
 	if !result.storeFailed {
-		data.Components = []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.Button{Label: "Ver caso", Style: discordgo.SecondaryButton, CustomID: "case:view:" + msg.ID}}}}
+		if shown.unsaved {
+			card.Buttons = scamButtons(msg.ID)
+		}
+		card.Buttons = append(card.Buttons, caseButton(msg.ID, discordgo.SecondaryButton))
 	}
-	if _, err := s.ChannelMessageSendComplex(channel, data); err != nil {
+	if result.Deletion != Applied {
+		card.Buttons = append(card.Buttons, JumpButton(msg.GuildID, msg.ChannelID, msg.ID))
+	}
+	if _, err := s.ChannelMessageSendComplex(channel, card.Message()); err != nil {
 		var rest *discordgo.RESTError
-		if len(evidence) > 0 && errors.As(err, &rest) && rest.Response != nil && (rest.Response.StatusCode == 400 || rest.Response.StatusCode == 403) {
+		if len(card.Images) > 0 && errors.As(err, &rest) && rest.Response != nil && slices.Contains([]int{400, 403, 413}, rest.Response.StatusCode) {
 			// A log channel without Attach Files must still receive the notice.
-			embed.Image = nil
-			data.Files = nil
-			if _, retryErr := s.ChannelMessageSendComplex(channel, data); retryErr == nil {
+			card.Images = nil
+			if _, err = s.ChannelMessageSendComplex(channel, card.Message()); err == nil {
 				return
-			} else {
-				err = retryErr
 			}
 		}
 		fmt.Printf("Error enviando aviso de automod: %v\n", err)
 	}
+}
+
+func (r ActionResult) icon() string {
+	switch {
+	case r.Kick == Applied:
+		return "kick"
+	case r.Timeout == Applied:
+		return "mute"
+	case r.Deletion == Applied:
+		return "trash"
+	}
+	return "warn"
 }
 
 // Discord may have received the request even if its response never arrived.
@@ -92,6 +118,9 @@ func operationStatus(err error) OperationStatus {
 	}
 	var rest *discordgo.RESTError
 	var network net.Error
+	if errors.As(err, &rest) && rest.Message != nil && rest.Message.Code == discordgo.ErrCodeUnknownMessage {
+		return Applied // the message is already gone
+	}
 	if errors.As(err, &network) || (errors.As(err, &rest) && rest.Response != nil && rest.Response.StatusCode >= 500) {
 		return Unconfirmed
 	}
@@ -106,25 +135,22 @@ func (a MessageActions) summary() string {
 	case Unconfirmed:
 		text = "Borrado no confirmado"
 	}
+	return text + a.timeoutSummary()
+}
+
+func (a MessageActions) timeoutSummary() string {
 	switch a.Timeout {
 	case Applied:
-		return text + fmt.Sprintf(" · Aislamiento aplicado hasta <t:%d:f>", a.TimeoutUntil.Unix())
+		return fmt.Sprintf(" · Aislamiento aplicado hasta <t:%d:f>", a.TimeoutUntil.Unix())
 	case Rejected:
-		return text + " · Aislamiento no aplicado. Revisa mis permisos y la jerarquía de roles."
+		return " · Aislamiento no aplicado. Revisa mis permisos y la jerarquía de roles."
 	case Unconfirmed:
-		return text + " · Aislamiento no confirmado. Comprueba el miembro en Discord antes de repetir la acción."
+		return " · Aislamiento no confirmado. Comprueba el miembro en Discord antes de repetir la acción."
 	}
-	return text
+	return ""
 }
 
-func firstEvidence(evidence [][]byte) []byte {
-	if len(evidence) > 0 {
-		return evidence[0]
-	}
-	return nil
-}
-
-func (m *Manager) TakeAction(s BotSession, msg *discordgo.Message, reason string, muteDuration time.Duration, evidence ...[]byte) ActionResult {
+func (m *Manager) TakeAction(s BotSession, msg *discordgo.Message, reason string, muteDuration time.Duration, pictures ...[]byte) ActionResult {
 	if err := m.startAction(s, msg, reason); err != nil {
 		return ActionResult{Summary: "Acción no iniciada", storeFailed: !errors.Is(err, errDuplicateCase)}
 	}
@@ -139,11 +165,11 @@ func (m *Manager) TakeAction(s BotSession, msg *discordgo.Message, reason string
 		}
 	}
 	result.Summary = result.MessageActions.summary()
-	m.actionNotice(s, msg, reason, &result, firstEvidence(evidence))
+	m.actionNotice(s, msg, reason, &result, evidence{images: pictures, spoiler: true})
 	return result
 }
 
-func (m *Manager) KickAndPurge(s BotSession, msg *discordgo.Message, reason string, evidence ...[]byte) ActionResult {
+func (m *Manager) KickAndPurge(s BotSession, msg *discordgo.Message, reason string, pictures ...[]byte) ActionResult {
 	if err := m.startAction(s, msg, reason); err != nil {
 		return ActionResult{Summary: "Acción no iniciada", storeFailed: !errors.Is(err, errDuplicateCase)}
 	}
@@ -163,7 +189,7 @@ func (m *Manager) KickAndPurge(s BotSession, msg *discordgo.Message, reason stri
 		parts = append(parts, "Expulsión aplicada", purge.Summary())
 	}
 	result.Summary = strings.Join(parts, " · ")
-	m.actionNotice(s, msg, reason, &result, firstEvidence(evidence))
+	m.actionNotice(s, msg, reason, &result, evidence{images: pictures})
 	return result
 }
 
@@ -206,6 +232,14 @@ func purgeRecentMessages(s BotSession, guildID, userID string) PurgeResult {
 		}
 	}
 	return p
+}
+
+// notice is short when everything went well; the case keeps the full figures.
+func (p PurgeResult) notice() string {
+	if p.ChannelListUnavailable || p.ChannelsUnchecked > 0 || p.DeletesUnconfirmed > 0 {
+		return p.Summary()
+	}
+	return fmt.Sprintf("Purga completada: %d mensajes del miembro borrados tras revisar %d canales", p.DeletesConfirmed, p.ChannelsExamined)
 }
 
 func (p PurgeResult) Summary() string {

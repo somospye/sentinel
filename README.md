@@ -22,7 +22,9 @@ Somos la comunidad hispana más grande de **programación** y **estudio** en Dis
 ## Características Principales
 
 - **Logs Detallados:** Seguimiento exhaustivo de eventos en el servidor (roles, canales, etc.).
-- **Análisis de Imágenes:** Detección de scams mediante comparación de imágenes utilizando modelos de Inteligencia Artificial.
+- **Análisis de Imágenes:** Detección de scams mediante comparación de imágenes utilizando modelos de Inteligencia Artificial, también si la copia está recortada, tiene un marco o aparece dentro de otra captura.
+- **Estadísticas:** `/moderacion estadisticas` dibuja con emojis las estafas frenadas, las sanciones y las revisiones de los últimos 7, 30 o 90 días.
+- **Campañas en varios canales:** Borra el mismo mensaje repetido en 3 o más canales (texto, imágenes o enlaces) y aísla al miembro, aunque la estafa no esté registrada. También detecta el «.» que después se edita para añadir imágenes, y permite guardar la estafa nueva desde el propio aviso.
 
 ## Instalación y Uso
 
@@ -56,7 +58,7 @@ Usa una sola instancia por directorio de datos. Compose monta `./data` en `/app/
 
 Activa el intent **Message Content** en el portal de Discord. Concede al bot solo los permisos que use: ver canales, leer historial, enviar mensajes, insertar enlaces y adjuntar archivos; gestionar mensajes, aislar o expulsar miembros para las acciones habilitadas; ver el registro de auditoría para identificar responsables. El rol de Sentinel debe estar por encima de los miembros que modera. El runtime nativo está en `runtime/`; `models/vit_nsfw.onnx` es opcional. Compilar requiere CGO y un compilador C.
 
-En un servidor de pruebas, abre `/config estado`, elige el canal y confirma **Probar envío**. Las coincidencias con referencias de scam de `assets/scam` o del catálogo del servidor se expulsan y limpian automáticamente, sin revisión previa; el aviso de sanción incluye un recorte de la imagen. El detector NSFW, cuando está activado, trata como NSFW las puntuaciones de 0,7 o superiores: elimina el mensaje, aísla al miembro y avisa en el canal de sanciones con una captura pixelada. Las señales dudosas de gore, violencia, contenido sensible, NSFW ambiguo, texto y OCR pasan a revisión. `/casos pendientes` y `/casos usuario` permiten revisar o buscar sin volver a publicar el contenido. Antes de activar una política, comprueba el flujo con un moderador sin darle instrucciones y ensaya los fallos de permisos y reinicio. Restaurar archivos no recupera mensajes ni revierte expulsiones.
+En un servidor de pruebas, abre `/config estado`, elige el canal y confirma **Probar envío**. Las coincidencias con referencias de scam de `assets/scam` o del catálogo del servidor se expulsan y limpian automáticamente, sin revisión previa; el aviso de sanción incluye la imagen completa, reducida a 1280 px. El detector NSFW, cuando está activado, trata como NSFW las puntuaciones de 0,7 o superiores: elimina el mensaje, aísla al miembro y avisa en el canal de sanciones con la imagen difuminada y oculta como spoiler. Las señales dudosas de gore, violencia, contenido sensible, NSFW ambiguo, texto y OCR pasan a revisión. `/casos pendientes` y `/casos usuario` permiten revisar o buscar sin volver a publicar el contenido. Antes de activar una política, comprueba el flujo con un moderador sin darle instrucciones y ensaya los fallos de permisos y reinicio. Restaurar archivos no recupera mensajes ni revierte expulsiones.
 
 ### Moderación de texto e imágenes
 
@@ -66,7 +68,7 @@ Las publicaciones y ediciones se revisan con la misma política de detección. L
 uv run --python 3.12 scripts/prepare-moderation.py
 ```
 
-El script descarga y comprueba los pesos de ViT, CLIP y MiniLM multilingüe y genera los prototipos locales. No sustituye el modelo de referencias de estafas ni ONNX Runtime. Para OCR fuera de Docker instala Tesseract con `spa` y `eng`. Activa la revisión semántica local de mensajes con `/config ajustar semantica:True`; añade `ocr:True` para analizar también el texto de las imágenes. Comprueba `/moderacion estado`, mantén en revisión las categorías visuales dudosas y consulta [la guía de operación](CASES-OPERATIONS.md#moderación-y-cobertura) para activar categorías, añadir dominios y entender los límites de los indicadores.
+El script descarga y comprueba los pesos de ViT, SSCD, CLIP y MiniLM multilingüe y genera los prototipos locales. No sustituye el modelo de referencias de estafas ni ONNX Runtime. Para OCR fuera de Docker instala Tesseract con `spa` y `eng`. Activa la revisión semántica local de mensajes con `/config ajustar semantica:True`; añade `ocr:True` para analizar también el texto de las imágenes. Comprueba `/moderacion estado`, mantén en revisión las categorías visuales dudosas y consulta [la guía de operación](CASES-OPERATIONS.md#moderación-y-cobertura) para activar categorías, añadir dominios y entender los límites de los indicadores.
 
 ## Contribuir
 

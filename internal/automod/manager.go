@@ -16,7 +16,10 @@ import (
 	"github.com/dlclark/regexp2"
 )
 
-const ScamImageReason = "Imagen Scam"
+const (
+	ScamImageReason = "Imagen Scam"
+	ScamLinkReason  = "Enlace Scam"
+)
 
 type BotSession interface {
 	GuildMemberDelete(guildID, userID string, options ...discordgo.RequestOption) error
@@ -42,11 +45,14 @@ type Config struct {
 type Manager struct {
 	semantic       *semanticModel
 	campaigns      map[[32]byte]campaign
+	spread         spreadTracker
 	monitor        monitoring
 	cache          imageCache
 	graphic        graphicClassifier
 	ocr            func(image.Image) (string, error)
 	reputation     map[string]bool
+	scamLinks      map[string]map[string]bool // by server, saved by its staff
+	scamLinkErrors map[string]error
 	imageJobs      imageJobs
 	cases          *CaseStore
 	Scanner        ImageScanner
@@ -194,10 +200,13 @@ func (m *Manager) isSpamming(guildID, userID, content string, now time.Time) boo
 	return len(newHistory) >= 5 || duplicates >= 2
 }
 
-func (m *Manager) LogEvent(s *discordgo.Session, guildID string, embed *discordgo.MessageEmbed) {
+func (m *Manager) LogEvent(s *discordgo.Session, guildID string, card Card) {
 	channelID := m.GetEventsChannel(guildID)
-	if channelID != "" {
-		s.ChannelMessageSendEmbed(channelID, embed)
+	if channelID == "" {
+		return
+	}
+	if _, err := s.ChannelMessageSendComplex(channelID, card.Message()); err != nil {
+		fmt.Printf("Error enviando evento: %v\n", err)
 	}
 }
 

@@ -1,0 +1,7 @@
+scam.svg y scam_red.png son un dibujo simplificado, hecho para Sentinel, de la
+pantera del logotipo de MrBeast (tienda oficial: https://mrbeast.store).
+
+El logotipo es una marca de su titular. Aquí solo identifica los avisos de la
+estafa que suplanta a MrBeast; no indica relación ni respaldo.
+
+Los demás iconos son de Lucide, recoloreados: ver LICENSE-lucide.

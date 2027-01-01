@@ -109,6 +109,7 @@ func (m *Manager) analyze(s BotSession, msg *discordgo.Message, edit, partial bo
 	if msg == nil || msg.Author == nil || msg.Author.Bot || msg.GuildID == "" || (msg.Member != nil && slices.Contains(msg.Member.Roles, os.Getenv("ADMIN_ID"))) {
 		return
 	}
+	msg, forwarded := withForwarded(msg)
 	if edit && msg.Content == "" && msg.Attachments == nil && msg.Mentions == nil {
 		return
 	}
@@ -119,7 +120,13 @@ func (m *Manager) analyze(s BotSession, msg *discordgo.Message, edit, partial bo
 		fmt.Fprintf(h, "%v:%s", msg.EditedTimestamp, msg.Content)
 		for _, a := range msg.Attachments {
 			if a != nil {
-				fmt.Fprintf(h, ":%s:%s:%s:%s", a.ID, a.Filename, a.ContentType, a.URL)
+				fmt.Fprintf(h, ":%s:%s:%s:%s:%d", a.ID, a.Filename, a.ContentType, a.URL, a.Flags)
+			}
+		}
+		// The pictures of a link arrive later, without an edit by the member.
+		for _, e := range msg.Embeds {
+			if e != nil && e.Type == discordgo.EmbedTypeImage {
+				fmt.Fprintf(h, ":!%s", e.URL)
 			}
 		}
 		for _, u := range msg.Mentions {
@@ -140,10 +147,29 @@ func (m *Manager) analyze(s BotSession, msg *discordgo.Message, edit, partial bo
 			m.alert(s, msg, "no se pudo actualizar la revisión de la edición")
 		}
 	}
+	// An unverified edit never authorizes a sanction.
+	act, cfg, load := !partial, m.ConfigFor(msg.GuildID), cargoOf(msg)
+	seen := m.spread.note(msg, edit, act, now)
+	if seen.joined != "" {
+		m.removeCopy(s, msg, seen.joined)
+		m.recordText(msg.GuildID, edit, true)
+		return
+	}
+	if len(seen.campaign) > 0 {
+		if m.stopCampaign(s, msg, seen, load, m.lookInSlot(msg.GuildID, cfg)) {
+			m.recordText(msg.GuildID, edit, true)
+			return
+		}
+		m.spread.release(msg)
+	}
+	// Whoever forwards a text did not write it, and may be reporting it.
+	partial = partial || forwarded
 	// Count a post once, but check every accepted revision and every image.
 	d := m.evaluateText(msg)
+	if d.reason != ruleFailure && m.hasScamLink(msg.GuildID, msg.Content) {
+		d = textDecision{ScamLinkReason, campaignTimeout}
+	}
 	risk := m.textRisk(msg, now)
-	cfg := m.ConfigFor(msg.GuildID)
 	reason := "Posible estafa · texto"
 	failure := ""
 	if d.reason == ruleFailure || risk == riskUnavailable {
@@ -173,8 +199,11 @@ func (m *Manager) analyze(s BotSession, msg *discordgo.Message, edit, partial bo
 			d = textDecision{"Spam", 5 * time.Minute}
 		}
 	}
-	m.recordText(msg.GuildID, edit, d.reason != "" || risk >= reviewThreshold)
-	hasImages := countImageAttachments(msg.Attachments) > 0
+	if d.reason != "" || risk >= reviewThreshold {
+		seen.review = ""
+	}
+	m.recordText(msg.GuildID, edit, d.reason != "" || risk >= reviewThreshold || seen.review != "")
+	hasImages := len(load.pictures) > 0
 	if d.reason != "" && !hasImages {
 		m.TakeAction(s, msg, d.reason, d.timeout)
 	}
@@ -182,13 +211,18 @@ func (m *Manager) analyze(s BotSession, msg *discordgo.Message, edit, partial bo
 		// Wait for the image scan before applying a text action. A reference
 		// match must still kick and purge even if the message also tripped a
 		// text rule; resolve decides which single action applies.
-		m.analyzeImages(s, msg, imagePolicy{cfg: cfg, risk: risk, textDecision: d, textFailure: failure})
+		m.analyzeImages(s, msg, imagePolicy{cfg: cfg, risk: risk, textDecision: d, textFailure: failure,
+			bait: seen.bait, review: seen.review, flagged: discordLabel(cfg, msg.Attachments), forwarded: forwarded, act: act && !moderator(msg), load: load})
 	} else if incomplete {
 		if !m.review(nil, msg, failure, true) {
 			m.alert(s, msg, "no se pudo guardar la revisión")
 		}
 	} else if d.reason == "" && risk >= reviewThreshold {
 		m.review(s, msg, reason, true)
+	} else if seen.bait && d.reason == "" {
+		m.review(s, msg, baitReason, true)
+	} else if seen.review != "" {
+		m.review(s, msg, seen.review, true)
 	}
 }
 func (m *Manager) acceptEvent(messageKey, key string, now time.Time) bool {

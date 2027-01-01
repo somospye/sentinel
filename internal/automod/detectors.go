@@ -60,6 +60,7 @@ func (m *Manager) loadDetectors() {
 		m.semantic = model
 	}
 	m.loadReputation()
+	m.loadScamLinks()
 }
 
 // Re-encode decoded pixels. No filenames, URLs or user options go to the process.

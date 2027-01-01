@@ -1,6 +1,7 @@
 package automod
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
 	"image"
@@ -41,7 +42,9 @@ func (j *imageJobs) submit(work func()) bool {
 const nsfwCensorThreshold = 0.7
 
 type scan struct {
+	mark                    imageMark
 	scam, sexual, ambiguous bool
+	similar                 bool
 	scamEvidence            []byte
 	sexualEvidence          []byte
 	graphic                 string
@@ -87,6 +90,7 @@ func (m *Manager) scanImage(guild string, img image.Image, cfg Config) scan {
 		return result
 	}
 	result = m.infer(guild, img, cfg)
+	result.mark = markImage(img, key.pixels)
 	if result.failure == "" {
 		c.mu.Lock()
 		if c.items == nil || len(c.items) >= 512 {
@@ -104,13 +108,13 @@ func (m *Manager) infer(guild string, img image.Image, cfg Config) scan {
 	r := scan{complete: map[string]bool{}}
 	if m.Scanner == nil {
 		r.failure = "modelo scam no disponible"
-	} else if hit, err := m.Scanner.CompareGuild(guild, img); err != nil {
+	} else if scam, similar, err := m.matchScam(guild, img); err != nil {
 		r.failure = "fallo de comparación"
 	} else {
-		r.scam = hit
+		r.scam, r.similar = scam, similar
 		r.complete["scam"] = true
-		if hit {
-			r.scamEvidence = cropEvidence(img, 0, 75)
+		if scam {
+			r.scamEvidence = evidenceImage(img)
 		}
 	}
 	if cfg.NSFWDetection {
@@ -123,7 +127,7 @@ func (m *Manager) infer(guild string, img image.Image, cfg Config) scan {
 			r.sexual = hit && score >= nsfwCensorThreshold
 			r.ambiguous = score >= 0.35 && !r.sexual
 			if r.sexual {
-				r.sexualEvidence = cropEvidence(img, 8, 60)
+				r.sexualEvidence = blurredEvidence(img)
 			}
 		}
 	}
@@ -175,20 +179,20 @@ type imagePolicy struct {
 	risk         int
 	textDecision textDecision
 	textFailure  string
+	bait         bool   // a very short message edited into several images or links
+	review       string // repetition that is not enough for a sanction
+	flagged      string // opinion of Discord's scanner
+	forwarded    bool
+	act          bool // copies of the images in other channels may be removed
+	load         cargo
 }
 
 func (m *Manager) analyzeImages(s BotSession, msg *discordgo.Message, policy imagePolicy) {
-	cfg := policy.cfg
-	var urls []string
-	for _, a := range msg.Attachments {
-		if isImageAttachment(a) {
-			urls = append(urls, a.URL)
-		}
-	}
+	cfg, pictures := policy.cfg, policy.load.pictures
 	// Never keep the original message, attachment payload or text in the journal.
 	meta := &discordgo.Message{GuildID: msg.GuildID, ID: msg.ID, ChannelID: msg.ChannelID, Author: &discordgo.User{ID: msg.Author.ID}}
-	m.beginImages(meta.GuildID, cfg, len(urls))
-	path, err := m.beginJournal(meta, len(urls))
+	m.beginImages(meta.GuildID, cfg, len(pictures))
+	path, err := m.beginJournal(meta, len(pictures))
 	if err != nil {
 		m.alert(s, meta, "registro de análisis no disponible")
 	}
@@ -199,24 +203,30 @@ func (m *Manager) analyzeImages(s BotSession, msg *discordgo.Message, policy ima
 			}
 		}
 	}
-	if len(msg.Attachments) <= 10 && m.imageJobs.submit(func() {
-		results := make([]scan, len(urls))
-		for i, url := range urls {
+	if len(pictures) <= 10 && m.imageJobs.submit(func() {
+		results := make([]scan, len(pictures))
+		for i, pic := range pictures {
 			for attempt := 0; attempt < 2; attempt++ {
 				if attempt > 0 {
 					time.Sleep(150 * time.Millisecond)
 				}
-				img, err := DownloadImage(url)
+				img, partial, err := pic.open()
 				if err != nil {
-					results[i].failure = "no se pudo leer o procesar el adjunto"
+					// An attachment that cannot be seen needs a person. A link
+					// does not: it was never part of the message.
+					if !pic.linked {
+						results[i].failure = imageFailure(err)
+					}
 					continue
 				}
 				results[i] = m.scanImage(meta.GuildID, img, cfg)
-				if results[i].failure == "" {
-					break
+				if results[i].failure != "" {
+					// Retry failed inference once, without downloading the pixels again.
+					results[i] = m.scanImage(meta.GuildID, img, cfg)
 				}
-				// Retry failed inference once, without downloading the pixels again.
-				results[i] = m.scanImage(meta.GuildID, img, cfg)
+				if partial != nil && !pic.linked && results[i].failure == "" {
+					results[i].failure = imageFailure(partial)
+				}
 				break
 			}
 		}
@@ -224,7 +234,7 @@ func (m *Manager) analyzeImages(s BotSession, msg *discordgo.Message, policy ima
 	}) {
 		return
 	}
-	results := make([]scan, len(urls))
+	results := make([]scan, len(pictures))
 	for i := range results {
 		results[i].failure = "capacidad agotada o cierre"
 	}
@@ -233,13 +243,18 @@ func (m *Manager) analyzeImages(s BotSession, msg *discordgo.Message, policy ima
 
 func (m *Manager) resolve(s BotSession, msg *discordgo.Message, policy imagePolicy, results []scan) bool {
 	cfg := policy.cfg
-	var scam, sexual, ambiguous bool
+	var scam, similar, sexual, ambiguous bool
+	var marks []imageMark
 	var scamEvidence, sexualEvidence []byte
 	var failure, graphic string
 	var ocr int
 	for _, r := range results {
 		m.endImage(msg.GuildID, cfg, r)
 		scam = scam || r.scam
+		similar = similar || r.similar
+		if r.mark != (imageMark{}) {
+			marks = append(marks, r.mark)
+		}
 		sexual = sexual || r.sexual
 		ambiguous = ambiguous || r.ambiguous
 		if len(scamEvidence) == 0 && len(r.scamEvidence) > 0 {
@@ -256,19 +271,56 @@ func (m *Manager) resolve(s BotSession, msg *discordgo.Message, policy imagePoli
 		}
 		ocr = max(ocr, r.ocrRisk)
 	}
+	seen := m.spread.pictures(msg, marks, policy.act, time.Now())
+	// The campaign already removed this message. Only a catalog match, which
+	// also kicks the member, adds something.
+	if !scam && !seen.decided() && m.spread.handledBy(msg) != "" {
+		return true
+	}
+	// Whoever forwards a scam may be reporting it: only its repetition counts.
+	kick := scam && !policy.forwarded
+	if !kick && seen.joined != "" {
+		m.removeCopy(s, msg, seen.joined)
+		return true
+	}
+	if !kick && len(seen.campaign) > 0 {
+		if m.stopCampaign(s, msg, seen, policy.load, func(pictures []picture) evidence { return m.campaignPictures(msg.GuildID, cfg, pictures) }) {
+			return true
+		}
+		m.spread.release(msg)
+	}
 	if failure != "" {
 		m.alert(s, msg, failure)
 	}
 	// A reference match is confirmed evidence even if another optional
 	// detector failed. Scam and NSFW always take their direct action first.
-	if scam {
+	if kick {
 		return m.HandleScam(s, msg, ScamImageReason, scamEvidence)
+	}
+	if scam {
+		return m.review(s, msg, ScamImageReason+" · mensaje reenviado", true)
 	}
 	if sexual {
 		return !m.TakeAction(s, msg, "Contenido NSFW", 7*24*time.Hour, sexualEvidence).storeFailed
 	}
 	if policy.textDecision.reason != "" {
 		return !m.TakeAction(s, msg, policy.textDecision.reason, policy.textDecision.timeout).storeFailed
+	}
+	if policy.bait {
+		saved := m.review(s, msg, baitReason, true)
+		// Another edit may have removed the message while this was being saved.
+		if into := m.spread.handledBy(msg); into != "" {
+			if err := m.cases.absorb(msg.GuildID, into, []string{msg.ID}); err != nil {
+				return false
+			}
+		}
+		return saved
+	}
+	if similar {
+		return m.review(s, msg, similarReason, true)
+	}
+	if policy.flagged != "" {
+		return m.review(s, msg, policy.flagged, true)
 	}
 	if failure != "" {
 		return m.review(nil, msg, "ERROR · análisis incompleto: "+failure, true)
@@ -284,6 +336,9 @@ func (m *Manager) resolve(s BotSession, msg *discordgo.Message, policy imagePoli
 	}
 	if policy.risk+ocr >= reviewThreshold {
 		return m.review(s, msg, "Posible estafa · texto/OCR", true)
+	}
+	if reason := cmp.Or(seen.review, policy.review); reason != "" {
+		return m.review(s, msg, reason, true)
 	}
 	return true
 }

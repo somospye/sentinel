@@ -18,6 +18,7 @@ import (
 type ScamImage struct {
 	Name      string
 	Embedding []float32
+	Copy      []float32 // SSCD vector; empty without that model
 }
 
 type ImageScanner interface {
@@ -34,9 +35,12 @@ type CLIPScanner struct {
 	mu           sync.RWMutex
 
 	session *AdvancedSessionWrapper
+	copies  *AdvancedSessionWrapper // SSCD; nil if the model is not installed
 }
 
+// AdvancedSessionWrapper turns a square image into a normalized vector.
 type AdvancedSessionWrapper struct {
+	side         int
 	session      *ort.AdvancedSession
 	inputTensor  *ort.Tensor[float32]
 	outputTensor *ort.Tensor[float32]
@@ -44,21 +48,15 @@ type AdvancedSessionWrapper struct {
 }
 
 func SessionWrapper() (*AdvancedSessionWrapper, error) {
-	inputData := make([]float32, 3*224*224)
-	session, inputTensor, outputTensor, err := createCLIPSession(inputData)
-	if err != nil {
-		return nil, err
-	}
-
-	return &AdvancedSessionWrapper{
-		session:      session,
-		inputTensor:  inputTensor,
-		outputTensor: outputTensor,
-	}, nil
+	return newEmbeddingSession("models/efficientnet_lite0_Opset17.onnx", "x", "505", 224, 1000)
 }
 
 func (s *AdvancedSessionWrapper) Run(img image.Image) ([]float32, error) {
-	data := preprocess(img)
+	return s.RunZone(img, img.Bounds())
+}
+
+func (s *AdvancedSessionWrapper) RunZone(img image.Image, zone image.Rectangle) ([]float32, error) {
+	data := preprocess(img, zone, s.side)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -88,16 +86,24 @@ func CLIPScan() *CLIPScanner {
 		fmt.Printf("Modelo de imágenes no disponible: %v\n", err)
 		return nil
 	}
+	copies, err := newEmbeddingSession(copyModelPath, "image", "embedding", 320, 512)
+	if err != nil {
+		fmt.Printf("Comparación de recortes y marcos no disponible: %v\n", err)
+	}
 	return &CLIPScanner{
 		scamImages:  []ScamImage{},
 		guildImages: make(map[string][]ScamImage),
 		guildErrors: make(map[string]error),
 		session:     session,
+		copies:      copies,
 	}
 }
 
 func (c *CLIPScanner) Close() {
 	c.session.Close()
+	if c.copies != nil {
+		c.copies.Close()
+	}
 }
 
 func (c *CLIPScanner) LoadScamImages(dir string) error {
@@ -115,9 +121,9 @@ func (c *CLIPScanner) LoadScamImages(dir string) error {
 			continue
 		}
 		img, err := loadImage(filepath.Join(dir, entry.Name()))
-		var emb []float32
+		var ref ScamImage
 		if err == nil {
-			emb, err = c.session.Run(img)
+			ref, err = c.reference(entry.Name(), img)
 		}
 		if err != nil {
 			c.mu.Lock()
@@ -125,7 +131,7 @@ func (c *CLIPScanner) LoadScamImages(dir string) error {
 			c.mu.Unlock()
 			return err
 		}
-		loaded = append(loaded, ScamImage{entry.Name(), emb})
+		loaded = append(loaded, ref)
 	}
 	c.mu.Lock()
 	c.scamImages = loaded
@@ -269,16 +275,16 @@ func preprocessNSFW(img image.Image) []float32 {
 	return data
 }
 
-func preprocess(img image.Image) []float32 {
-	img = resizeImage(img, 224, 224)
+func preprocess(img image.Image, zone image.Rectangle, side int) []float32 {
+	img = resizeZone(img, zone, side, side)
 
-	data := make([]float32, 3*224*224)
+	data := make([]float32, 3*side*side)
 
 	mean := []float32{0.485, 0.456, 0.406}
 	std := []float32{0.229, 0.224, 0.225}
 
-	for y := 0; y < 224; y++ {
-		for x := 0; x < 224; x++ {
+	for y := 0; y < side; y++ {
+		for x := 0; x < side; x++ {
 			r, g, b, _ := img.At(x, y).RGBA()
 
 			rf := float32(r>>8) / 255
@@ -289,51 +295,42 @@ func preprocess(img image.Image) []float32 {
 			gf = (gf - mean[1]) / std[1]
 			bf = (bf - mean[2]) / std[2]
 
-			idx := y*224 + x
+			idx := y*side + x
 			data[idx] = rf
-			data[224*224+idx] = gf
-			data[2*224*224+idx] = bf
+			data[side*side+idx] = gf
+			data[2*side*side+idx] = bf
 		}
 	}
 	return data
 }
 
-func createCLIPSession(imageData []float32) (
-	*ort.AdvancedSession,
-	*ort.Tensor[float32],
-	*ort.Tensor[float32],
-	error,
-) {
-	inputShape := ort.NewShape(1, 3, 224, 224)
-	outputShape := ort.NewShape(1, 1000)
-
-	inputTensor, err := ort.NewTensor(inputShape, imageData)
+func newEmbeddingSession(model, input, output string, side, length int64) (*AdvancedSessionWrapper, error) {
+	inputTensor, err := ort.NewEmptyTensor[float32](ort.NewShape(1, 3, side, side))
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 
-	outputTensor, err := ort.NewEmptyTensor[float32](outputShape)
+	outputTensor, err := ort.NewEmptyTensor[float32](ort.NewShape(1, length))
 	if err != nil {
 		inputTensor.Destroy()
-		return nil, nil, nil, err
+		return nil, err
 	}
 
 	session, err := ort.NewAdvancedSession(
-		"models/efficientnet_lite0_Opset17.onnx",
-		[]string{"x"},
-		[]string{"505"},
+		model,
+		[]string{input},
+		[]string{output},
 		[]ort.Value{inputTensor},
 		[]ort.Value{outputTensor},
 		nil,
 	)
-
 	if err != nil {
 		inputTensor.Destroy()
 		outputTensor.Destroy()
-		return nil, nil, nil, err
+		return nil, err
 	}
 
-	return session, inputTensor, outputTensor, nil
+	return &AdvancedSessionWrapper{side: int(side), session: session, inputTensor: inputTensor, outputTensor: outputTensor}, nil
 }
 
 func normalize(v []float32) {

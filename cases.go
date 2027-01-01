@@ -127,6 +127,10 @@ func handleCases(s *discordgo.Session, i *discordgo.InteractionCreate, m *automo
 		return
 	}
 	if i.Type == discordgo.InteractionApplicationCommand && i.ApplicationCommandData().Name == "moderacion" {
+		if opts := i.ApplicationCommandData().Options; len(opts) == 1 && opts[0] != nil && opts[0].Name == "estadisticas" {
+			showStats(s, i, m, statsPeriod(opts[0].Options))
+			return
+		}
 		caseReply(s, i, moderationReply(m, i.GuildID, actor, i.ApplicationCommandData().Options), nil)
 		return
 	}
@@ -254,14 +258,22 @@ func showCasePage(s *discordgo.Session, i *discordgo.InteractionCreate, m *autom
 func showCase(s *discordgo.Session, i *discordgo.InteractionCreate, c automod.Case) {
 	var components []discordgo.MessageComponent
 	if c.Status == "pending" {
+		var buttons []discordgo.MessageComponent
 		if c.ChannelID != "" {
-			components = append(components, discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.Button{Label: "Consultar mensaje original", Style: discordgo.LinkButton, URL: fmt.Sprintf("https://discord.com/channels/%s/%s/%s", c.GuildID, c.ChannelID, c.ID)}}})
+			buttons = append(buttons, automod.JumpButton(c.GuildID, c.ChannelID, c.ID))
 		}
-		buttons := []discordgo.MessageComponent{discordgo.Button{Label: "Descartar", Style: discordgo.SecondaryButton, CustomID: "case:discard:" + c.ID}}
+		buttons = append(buttons, discordgo.Button{Label: "Descartar", Style: discordgo.SecondaryButton, CustomID: "case:discard:" + c.ID})
 		if !c.ReviewOnly {
 			buttons = append(buttons, discordgo.Button{Label: "Expulsar sin borrar mensajes", Style: discordgo.DangerButton, CustomID: "case:confirm:" + c.ID})
 		}
 		components = append(components, discordgo.ActionsRow{Components: buttons})
 	}
-	caseReply(s, i, fmt.Sprintf("Caso `%s`\nUsuario: `%s`\nMotivo: %s\nEstado: %s\nResultado: %s\nFecha: %s", c.ID, c.UserID, c.Reason, caseStatus[c.Status], c.Result, c.CreatedAt.Format("2006-01-02 15:04 UTC")), components)
+	detail := c.Result
+	switch c.Verdict {
+	case automod.VerdictScam:
+		detail += "\nGuardado como estafa por <@" + c.Reviewer + ">"
+	case automod.VerdictClean:
+		detail += "\nMarcado como «no es estafa» por <@" + c.Reviewer + ">"
+	}
+	caseReply(s, i, fmt.Sprintf("Caso `%s`\n**%s** · <@%s>\nEstado: %s\n%s\n-# Miembro `%s` · <t:%d:f>", c.ID, c.Reason, c.UserID, caseStatus[c.Status], detail, c.UserID, c.CreatedAt.Unix()), components)
 }

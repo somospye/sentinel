@@ -5,6 +5,7 @@ package automod
 import (
 	"encoding/json"
 	"image"
+	"image/color"
 	"image/draw"
 	"image/png"
 	"net/http"
@@ -183,5 +184,57 @@ func TestNativeScamInference(t *testing.T) {
 		if err != nil || hit != (guild == "1") {
 			t.Fatalf("referencia tras reinicio, servidor %s: %t, %v", guild, hit, err)
 		}
+	}
+}
+
+func TestNativeCopiesSurviveCropsFramesAndNesting(t *testing.T) {
+	t.Chdir("../..")
+	if _, err := os.Stat(copyModelPath); os.IsNotExist(err) {
+		t.Skip("prepare SSCD with scripts/prepare-moderation.py")
+	}
+	ort.SetSharedLibraryPath(GetSharedLibPath())
+	if err := ort.InitializeEnvironment(); err != nil {
+		t.Fatal(err)
+	}
+	defer ort.DestroyEnvironment()
+	scanner := CLIPScan()
+	if scanner == nil || scanner.copies == nil {
+		t.Fatal("modelos de comparación no disponibles")
+	}
+	defer scanner.Close()
+	original, err := loadImage("assets/scam/scam_1779130482.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := scanner.reference("estafa", original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanner.scamImages = []ScamImage{ref}
+
+	b := original.Bounds()
+	canvas := func(width, height int, zone image.Rectangle) image.Image {
+		out := image.NewRGBA(image.Rect(0, 0, width, height))
+		draw.Draw(out, out.Bounds(), image.NewUniform(color.RGBA{49, 51, 56, 255}), image.Point{}, draw.Src)
+		draw.Draw(out, zone, resizeImage(original, zone.Dx(), zone.Dy()), image.Point{}, draw.Src)
+		return out
+	}
+	border := min(b.Dx(), b.Dy()) / 12
+	for _, tc := range []struct {
+		name     string
+		img      image.Image
+		min, max float32
+	}{
+		{"original", original, 0.99, 1.01},
+		{"bordes recortados", resizeZone(original, zoneAt(b, .85, .5, .5), b.Dx()*85/100, b.Dy()*85/100), copyMatch, 1.01},
+		{"marco", canvas(b.Dx()+2*border, b.Dy()+2*border, image.Rect(border, border, border+b.Dx(), border+b.Dy())), copyMatch, 1.01},
+		{"dentro de otra captura", canvas(b.Dx()*14/10, b.Dy()*14/10, image.Rect(0, 0, b.Dx(), b.Dy())), copyReview, 1.01},
+		{"imagen distinta", texture(1), -1, copyReview},
+	} {
+		score, err := scanner.CopyScore("2", tc.img)
+		if err != nil || score < tc.min || score >= tc.max {
+			t.Errorf("%s: %.3f (err=%v), se esperaba entre %.2f y %.2f", tc.name, score, err, tc.min, tc.max)
+		}
+		t.Logf("%s: %.3f", tc.name, score)
 	}
 }
