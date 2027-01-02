@@ -32,6 +32,13 @@ func main() {
 		log.Printf("Error inicializando ONNX Runtime (%s): %v", automod.GetSharedLibPath(), e)
 	}
 
+	if len(os.Args) > 1 && os.Args[1] == "nsfw" {
+		if !automod.TryNSFW(os.Stdout, os.Args[2:]) {
+			os.Exit(1)
+		}
+		return
+	}
+
 	token := os.Getenv("BOT_TOKEN")
 	if token == "" {
 		log.Fatal("BOT_TOKEN no está configurado")

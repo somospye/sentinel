@@ -40,10 +40,12 @@ type Config struct {
 	LogChannelID       string `json:"log_channel_id"`
 	EventsChannelID    string `json:"events_channel_id"`
 	NSFWDetection      bool   `json:"nsfw_detection"`
+	OpenAIDetection    bool   `json:"openai_detection,omitempty"` // sends every picture out to look for NSFW
 }
 
 type Manager struct {
 	semantic       *semanticModel
+	openAI         *openAI // nil without a key
 	campaigns      map[[32]byte]campaign
 	spread         spreadTracker
 	monitor        monitoring
@@ -82,6 +84,7 @@ func NewManager(configPath string) *Manager {
 
 		messageHistory: make(map[string][]messageEntry),
 		configPath:     configPath,
+		openAI:         newOpenAI(os.Getenv("OPENAI_API_KEY"), os.Getenv("OPENAI_API_KEY_2")),
 	}
 	if scanner := CLIPScan(); scanner != nil {
 		m.Scanner = scanner

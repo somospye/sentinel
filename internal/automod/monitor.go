@@ -105,7 +105,8 @@ func (m *Manager) ModerationStatus(guild string) string {
 	cfg := m.ConfigFor(guild)
 	enabled := requested(cfg)
 	enabled["semántica"] = cfg.SemanticDetection
-	ready := map[string]bool{"scam": m.Scanner != nil, "sexual": m.NSFW != nil, "gore": m.graphic != nil, "violencia": m.graphic != nil, "sensible": m.graphic != nil, "OCR": m.ocr != nil, "semántica": m.semantic != nil}
+	enabled[openAIName] = cfg.OpenAIDetection
+	ready := map[string]bool{"scam": m.Scanner != nil, "sexual": m.NSFW != nil || (m.openAI != nil && cfg.OpenAIDetection), "gore": m.graphic != nil, "violencia": m.graphic != nil, "sensible": m.graphic != nil, "OCR": m.ocr != nil, "semántica": m.semantic != nil, openAIName: m.openAI != nil}
 	if scanner, ok := m.Scanner.(*CLIPScanner); ok && scanner != nil {
 		scanner.mu.RLock()
 		ready["scam"] = scanner.referenceErr == nil && scanner.guildErrors[guild] == nil
@@ -118,10 +119,12 @@ func (m *Manager) ModerationStatus(guild string) string {
 	var out strings.Builder
 	m.monitor.update(guild, func(c *coverage) {
 		fmt.Fprintf(&out, "**Moderación · desde el arranque**\nPublicaciones: %d · ediciones: %d · alertas de texto: %d\nImágenes: %d · completas: %d · pendientes: %d · errores: %d · recuperadas para revisión: %d\n", c.Messages, c.Edits, c.Flags, c.Images, c.Images-c.Errors-c.Pending, c.Pending, c.Errors, c.Recovered)
-		for _, name := range []string{"scam", "sexual", "gore", "violencia", "sensible", "OCR", "semántica"} {
+		for _, name := range []string{"scam", "sexual", "gore", "violencia", "sensible", "OCR", "semántica", openAIName} {
 			state := "listo"
 			if !ready[name] {
 				state = "no disponible"
+			} else if name == openAIName && m.openAI.pausedAt(time.Now()) {
+				state = "en pausa"
 			}
 			if !enabled[name] {
 				state = "desactivado (" + state + ")"
