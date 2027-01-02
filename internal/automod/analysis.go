@@ -37,10 +37,6 @@ func (j *imageJobs) submit(work func()) bool {
 	return true
 }
 
-// The model reports a positive at 0.5, but automatic censorship starts at 0.7.
-// Lower positive scores remain review candidates instead of direct action.
-const nsfwCensorThreshold = 0.7
-
 type scan struct {
 	mark                    imageMark
 	scam, sexual, ambiguous bool
@@ -51,6 +47,7 @@ type scan struct {
 	ocrRisk                 int
 	failure                 string
 	complete                map[string]bool
+	reserve                 bool // never cached: OpenAI decides when it is back
 }
 
 type cacheKey struct {
@@ -91,7 +88,7 @@ func (m *Manager) scanImage(guild string, img image.Image, cfg Config) scan {
 	}
 	result = m.infer(guild, img, cfg)
 	result.mark = markImage(img, key.pixels)
-	if result.failure == "" {
+	if result.failure == "" && !result.reserve {
 		c.mu.Lock()
 		if c.items == nil || len(c.items) >= 512 {
 			c.items = make(map[cacheKey]scan)
@@ -118,14 +115,12 @@ func (m *Manager) infer(guild string, img image.Image, cfg Config) scan {
 		}
 	}
 	if cfg.NSFWDetection {
-		if m.NSFW == nil {
-			r.failure = "modelo NSFW no disponible"
-		} else if hit, score, err := m.NSFW.Classify(img); err != nil || !(score >= 0 && score <= 1) {
-			r.failure = "fallo NSFW"
+		// A known scam is kicked at once: it does not wait for OpenAI.
+		if v, err := m.judgeNSFW(guild, img, cfg.OpenAIDetection && !r.scam); err != nil {
+			r.failure = err.Error()
 		} else {
 			r.complete["sexual"] = true
-			r.sexual = hit && score >= nsfwCensorThreshold
-			r.ambiguous = score >= 0.35 && !r.sexual
+			r.sexual, r.ambiguous, r.reserve = v.remove, v.review, v.reserve
 			if r.sexual {
 				r.sexualEvidence = blurredEvidence(img)
 			}
@@ -205,7 +200,11 @@ func (m *Manager) analyzeImages(s BotSession, msg *discordgo.Message, policy ima
 	}
 	if len(pictures) <= 10 && m.imageJobs.submit(func() {
 		results := make([]scan, len(pictures))
+		rest := cfg
 		for i, pic := range pictures {
+			if i > 0 && results[i-1].scam {
+				rest.OpenAIDetection = false // the kick does not wait for the other pictures
+			}
 			for attempt := 0; attempt < 2; attempt++ {
 				if attempt > 0 {
 					time.Sleep(150 * time.Millisecond)
@@ -219,10 +218,10 @@ func (m *Manager) analyzeImages(s BotSession, msg *discordgo.Message, policy ima
 					}
 					continue
 				}
-				results[i] = m.scanImage(meta.GuildID, img, cfg)
+				results[i] = m.scanImage(meta.GuildID, img, rest)
 				if results[i].failure != "" {
 					// Retry failed inference once, without downloading the pixels again.
-					results[i] = m.scanImage(meta.GuildID, img, cfg)
+					results[i] = m.scanImage(meta.GuildID, img, rest)
 				}
 				if partial != nil && !pic.linked && results[i].failure == "" {
 					results[i].failure = imageFailure(partial)
@@ -300,8 +299,10 @@ func (m *Manager) resolve(s BotSession, msg *discordgo.Message, policy imagePoli
 	if scam {
 		return m.review(s, msg, ScamImageReason+" · mensaje reenviado", true)
 	}
+	// NSFW only removes the message. A text rule broken by the same message
+	// keeps its own timeout.
 	if sexual {
-		return !m.TakeAction(s, msg, "Contenido NSFW", 7*24*time.Hour, sexualEvidence).storeFailed
+		return !m.TakeAction(s, msg, "Contenido NSFW", policy.textDecision.timeout, sexualEvidence).storeFailed
 	}
 	if policy.textDecision.reason != "" {
 		return !m.TakeAction(s, msg, policy.textDecision.reason, policy.textDecision.timeout).storeFailed

@@ -1,6 +1,6 @@
 # Case review operations
 
-A scam reference match always triggers an immediate kick and cleanup, without review; the sanctions log includes the whole image, reduced to 1280 px, as evidence. Any NSFW score of 0.7 or higher is deleted/censored, the member is isolated and the result is sent to the sanctions log with a blurred evidence image behind a spoiler. The same message in three or more channels is removed and the member is isolated, whether or not the scam is registered (see «Campañas en varios canales»). Ambiguous visual signals, gore/violence/sensitive indicators, text/OCR suspicions and incomplete analyses are review-only, without a confirmation button. Review mode records metadata only (case/message ID, guild ID, user ID, reason, status, reviewer, timestamps and result, plus the unregistered links of a campaign and what staff decided about them); it does not persist message text, detailed detection output or image evidence. The optional evidence attached to a Discord log is generated for that notice and is not stored in the case files. Confirm performs a kick only, never message deletion or purge. Viewing/discarding requires current kick permission; confirmation additionally verifies the current bot and moderator role hierarchy. Discord can still reject an operation if roles change after the check.
+A scam reference match always triggers an immediate kick and cleanup, without review; the sanctions log includes the whole image, reduced to 1280 px, as evidence. Any NSFW score of 0.7 or higher is deleted, without any timeout, and the result is sent to the sanctions log with a blurred evidence image behind a spoiler. The same message in three or more channels is removed and the member is isolated, whether or not the scam is registered (see «Campañas en varios canales»). Ambiguous visual signals, gore/violence/sensitive indicators, text/OCR suspicions and incomplete analyses are review-only, without a confirmation button. Review mode records metadata only (case/message ID, guild ID, user ID, reason, status, reviewer, timestamps and result, plus the unregistered links of a campaign and what staff decided about them); it does not persist message text, detailed detection output or image evidence. The optional evidence attached to a Discord log is generated for that notice and is not stored in the case files. Confirm performs a kick only, never message deletion or purge. Viewing/discarding requires current kick permission; confirmation additionally verifies the current bot and moderator role hierarchy. Discord can still reject an operation if roles change after the check.
 
 Case files are stored per guild in the configured cases directory. Completed cases older than 90 days are removed on a subsequent write to that guild; pending and executing cases are retained indefinitely. Protect and back up this directory with the rest of the bot data. No periodic cleanup is performed.
 
@@ -23,6 +23,24 @@ Before any kick, the case is durably marked `executing`. An interrupted process 
 - `/moderacion estado` cuenta intentos de inferencia semántica sobre texto no vacío, incluido OCR, no mensajes únicos. Se procesan hasta 16 ventanas solapadas y dos inferencias simultáneas. Si se supera la capacidad o falta el modelo solicitado, se notifica el análisis incompleto y se deriva a revisión. Desactiva `semantica` si el modelo no está instalado.
 - CLIP compara con prototipos de gore, violencia, contenido sensible y controles neutrales. Es un detector de similitud sin entrenamiento específico en esta comunidad; no interpretes sus márgenes como probabilidades. Solo se señala una categoría cuando supera al control neutral por un margen positivo de `0,02`; se prioriza gore sobre violencia y sensible para que una categoría amplia no oculte otra más grave. Una aproximación al control neutral ya no crea una revisión. ViT clasifica NSFW y la acción automática se aplica desde 0,7; no determina edad ni contexto. Las coincidencias con referencias de scam y las puntuaciones NSFW de 0,7 o más conservan su acción automática; las señales ambiguas no permiten expulsar con un clic. Una edición invalida la confirmación pendiente de la versión anterior incluso si solo se recibe la marca de edición o no se puede verificar el autor.
 - Dos plazas de procesamiento compartidas y hasta 16 trabajos en espera. Se reintenta una vez la descarga o inferencia fallida. La caché en memoria separa servidor y política; no guarda imágenes ni resultados incompletos. Los registros de `analysis/` contienen solo identificadores y cantidad de imágenes. Al reiniciar se reconcilian como revisión, sin repetir sanciones. Investiga los registros ilegibles y los errores de escritura. Los avisos técnicos repetidos se limitan a uno por motivo y servidor cada cinco minutos.
+
+### NSFW y OpenAI
+
+Con `nsfw-detection:True`, una imagen NSFW se borra y se registra en el canal de sanciones, difuminada y como spoiler. No se aísla ni se expulsa al miembro, salvo que el mismo mensaje incumpla otra regla.
+
+OpenAI es opcional. Con `/config ajustar nsfw-detection:True openai:True` decide OpenAI (`omni-moderation-latest`, gratis y con límites por minuto y por día) y el modelo local solo actúa si no responde.
+
+| | Borra y registra | Abre un caso |
+|---|---|---|
+| OpenAI | Si lo marca como sexual o puntúa 0,5 o más | De 0,3 a 0,5 |
+| Modelo local (reserva, o sin OpenAI) | 0,7 o más | De 0,35 a 0,7 |
+
+- **Claves:** `OPENAI_API_KEY` y, si quieres, `OPENAI_API_KEY_2` en el `.env`; reinicia el bot al cambiarlas. Si la primera falla se prueba la segunda, y el modelo local solo decide si fallan las dos. Dos claves de la misma organización comparten sus límites.
+- **Qué se envía:** todas las imágenes que el bot analiza en ese servidor, salvo las estafas ya conocidas, reducidas a 1280 px. Nunca textos, nombres, identificadores ni enlaces. Avisa de este uso en las normas del servidor.
+- **Caídas:** tras un límite, un error o 4 segundos sin respuesta, la clave que falló no se usa durante el tiempo que indique OpenAI (un minuto si no lo dice; una hora si rechaza la clave). `/moderacion estado` muestra «en pausa» si no queda ninguna clave y cuántas consultas se completaron.
+- **Prueba en la terminal:** `./sentinel nsfw foto.jpg carpeta/` muestra qué haría el bot, sin conectarse a Discord. Con `--local` decide el modelo local, como en una caída.
+
+OpenAI pide no enviar a este servicio material que se sospeche de abuso sexual infantil. Si tu comunidad tiene ese riesgo, no actives `openai`.
 
 ### Campañas en varios canales
 

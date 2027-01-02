@@ -154,10 +154,10 @@ func TestNSFWCensorsAndLogsEvenForLegacySingleImage(t *testing.T) {
 	m.AnalyzeMessage(s, &discordgo.MessageCreate{Message: msg})
 	m.imageJobs.stop()
 	c, err := m.GetCase("2", "1")
-	if err != nil || c.Deletion != Applied || c.Timeout != Applied || c.Kick != "" {
-		t.Fatalf("want censored message and timeout, got %+v (err=%v)", c, err)
+	if err != nil || c.Deletion != Applied || c.Timeout != Skipped || c.Kick != "" {
+		t.Fatalf("want censored message without timeout, got %+v (err=%v)", c, err)
 	}
-	if s.deletes != 1 || s.timeouts != 1 || s.kicks != 0 {
+	if s.deletes != 1 || s.timeouts != 0 || s.kicks != 0 {
 		t.Fatalf("unexpected actions: deletes=%d timeouts=%d kicks=%d", s.deletes, s.timeouts, s.kicks)
 	}
 	if s.sends != 1 || s.noticeChannel != "staff" || !strings.Contains(noticeText(s.notice), "Contenido NSFW") {
@@ -195,10 +195,10 @@ func TestNSFWCensorsAboveThreshold(t *testing.T) {
 			m.imageJobs.stop()
 			c, err := m.GetCase("2", "1")
 			if tc.wantCensor {
-				if err != nil || c.Deletion != Applied || c.Timeout != Applied || c.Kick != "" {
+				if err != nil || c.Deletion != Applied || c.Timeout != Skipped || c.Kick != "" {
 					t.Fatalf("NSFW score %.2f was not censored: %+v (err=%v)", tc.score, c, err)
 				}
-				if s.deletes != 1 || s.timeouts != 1 || s.kicks != 0 || s.sends != 1 {
+				if s.deletes != 1 || s.timeouts != 0 || s.kicks != 0 || s.sends != 1 {
 					t.Fatalf("unexpected actions: deletes=%d timeouts=%d kicks=%d sends=%d", s.deletes, s.timeouts, s.kicks, s.sends)
 				}
 				return
