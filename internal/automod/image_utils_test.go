@@ -2,6 +2,7 @@ package automod
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"image"
 	"image/color"
@@ -146,5 +147,19 @@ func TestCopyScoreDecidesBetweenKickAndReview(t *testing.T) {
 		if r.scam != tc.scam || r.similar != tc.similar || r.failure != tc.failure || (len(r.scamEvidence) > 0) != tc.scam || r.complete["scam"] != (tc.failure == "") {
 			t.Errorf("%s: %+v", tc.name, r)
 		}
+	}
+}
+
+// 156 bytes whose transparency is smaller than the picture (GO-2026-5061).
+// Reading its pixels used to stop the whole bot.
+func TestMismatchedWebPDoesNotStopTheBot(t *testing.T) {
+	data, err := hex.DecodeString("524946469400000057454250565038580a000000100000003f00003f0000414c504810000000010750c088080009e1ff7b2da2ffa91f565038205e000000b006009d012a800080003eb55aaa50a72523a2a08800e01689696ee174997000013db622f105473db117882a39ed88bc4151cf6c45e20a8e7b622f104d8000fefe1efbff86d5595b7fffcb3ff3fbe2ef7c2168def47c133e100000000000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := decodeBoundedImage(data)
+	if err == nil {
+		fingerprint(img)
+		t.Error("se aceptó una imagen incoherente")
 	}
 }
