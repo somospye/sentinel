@@ -126,7 +126,13 @@ func imageFailure(err error) string {
 
 var imageHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
-func decodeBoundedImage(data []byte) (image.Image, error) {
+func decodeBoundedImage(data []byte) (out image.Image, failure error) {
+	// A decoder that fails on a malicious file must not stop the whole bot.
+	defer func() {
+		if r := recover(); r != nil {
+			out, failure = nil, fmt.Errorf("el decodificador falló: %v", r)
+		}
+	}()
 	if len(data) > maxImageBytes {
 		return nil, errImageBytes
 	}
@@ -148,6 +154,9 @@ func decodeBoundedImage(data []byte) (image.Image, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	if img.Bounds().Dx() != cfg.Width || img.Bounds().Dy() != cfg.Height {
+		return nil, errors.New("el tamaño declarado no es el de la imagen")
 	}
 	if (format == "gif" && (r.Len() != 1 || data[len(data)-1] != 0x3b)) ||
 		(format == "png" && bytes.Contains(data, []byte("acTL"))) ||
